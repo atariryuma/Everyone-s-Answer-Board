@@ -27,7 +27,9 @@
         CACHE_TTL_MS: perfLevel === 'high'? 2000 : perfLevel === 'low' ? 500 : 1000,
         RETRY_DELAY_MS: perfLevel === 'low' ? 3000 : 2000,
         POLLING_INTERVAL_MS: perfLevel === 'high'? 5000 : perfLevel === 'low' ? 12000 : 8000,
-        INIT_TIMEOUT_MS: isLowEndDevice ? 45000 : 30000
+        INIT_TIMEOUT_MS: isLowEndDevice ? 45000 : 30000,
+        // 読みだけの呼び出しの返事を待つ上限 (runGas)。混雑で遅いだけの読みは待てる長さ。
+        READ_TIMEOUT_MS: 90000
       };
     }
 
@@ -907,8 +909,14 @@
           //   ここ (runGas) が担うのは cache / retry / 同時実行制限 / mock fallback で、
           //   transport そのものではない。以前は独自に withSuccessHandler チェーンを
           //   組んでおり、成功判定や失敗の包み方が runServer と微妙に違っていた。
+          // 読みは 90 秒で見切る。Why: 返事が来ないまま待つと、新着の確かめ (polling) が止まり、
+          //   activeRequests も減らないので 3 回で以後の読みがすべて断られた。送信・リアクションは
+          //   runServer の既定 (実行の上限を過ぎたら失敗) のまま: 早く見切ると、届いていた送信を
+          //   「失敗」と見せてしまう。
           const result = hasGas
-            ? await window.runServer(funcName, ...mappedArgs)
+            ? await (isStateChanging
+              ? window.runServer(funcName, ...mappedArgs)
+              : window.runServerWithin(StudyQuestApp.CONSTANTS.READ_TIMEOUT_MS, funcName, ...mappedArgs))
             : await this.getMockData(funcName, ...mappedArgs);
 
           if (result === null || result === undefined) {

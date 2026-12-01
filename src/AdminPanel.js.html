@@ -2545,7 +2545,14 @@
       setAutoSaveStatus('保存中…', 'info');
       saveDraft({
         silent: true,
-        onComplete: (ok) => {
+        onComplete: (ok, code) => {
+          // 授業が始まったことをこの画面がまだ知らない (別の端末で始めた) とき、サーバが断る。
+          //   失敗ではないので、ふだんの「授業中は保存しません」と同じ表示にする。
+          if (!ok && code === 'LESSON_ACTIVE') {
+            lastSavedHash = null;   // 授業のあとで同じ内容をもう一度送れるように
+            setAutoSaveStatus('授業中は保存しません', 'warning');
+            return;
+          }
           setAutoSaveStatus(ok ? '自動保存しました' : '保存失敗', ok ? 'success': 'error');
           if (!ok) lastSavedHash = null;
           if (ok) {
@@ -2585,12 +2592,13 @@
     const onComplete = typeof opts.onComplete === 'function' ? opts.onComplete : null;
 
     let resolveInFlight = null;
-    function finish(ok) {
+    // code: 断られた理由 (サーバの機械コード)。自動保存の表示を分けるために渡す。
+    function finish(ok, code) {
       if (!silent) window.setLoading(false);
       window.__saveDraftInFlight = false;
       ClientMutex.release('saveDraft');
       if (resolveInFlight) resolveInFlight(ok);
-      if (onComplete) onComplete(ok);
+      if (onComplete) onComplete(ok, code || null);
     }
 
     if (window.__isBoardTabLocked && window.__isBoardTabLocked()) {
@@ -2654,7 +2662,7 @@
           executeDraftSave({ ...finalConfig, etag: currentEtag }, true);
         } else {
           if (!silent) showError(window.serverMessage(result, '設定の保存に失敗しました'));
-          finish(false);
+          finish(false, result && typeof result.error === 'string' ? result.error : null);
         }
       }, (error) => {
         console.error('保存エラー:', error);
@@ -6229,6 +6237,7 @@
           currentLessonEtag = res.data.lesson.etag;
           currentLessonOnBoard = true;   // 送れた = この授業がボードにつながっている
           renderRunner(res.data.lesson);
+          warnIfRecordMissed(res);
         } else {
           showRunnerFailure(res, 'フェーズ切替失敗');
         }
@@ -6240,6 +6249,21 @@
       }
     }
     window.lessonAdvance = lessonAdvance;
+
+    // 切替・終了は通ったが、離れたフェーズの記録を取れなかった (reason: RECORD_CAPTURE_FAILED)。
+    //   授業は進んでいるので止めない。回答はシートに残っているので、記録はあとで取り直せる。
+    //   先生の手元 (管理パネル) だけに出す。投影のボードには出さない (児童が読む)。
+    function warnIfRecordMissed(res) {
+      if (!res || res.reason !== 'RECORD_CAPTURE_FAILED') return;
+      // どのフェーズの記録か (「出会う」で終えたときは「考える」を取り直す) をサーバの番号で出す。
+      const phases = (res.data && res.data.lesson && res.data.lesson.lessonJson && res.data.lesson.lessonJson.phases) || [];
+      const phase = Number.isInteger(res.recordPhaseIndex) ? phases[res.recordPhaseIndex] : null;
+      const label = (phase && phase.name) ? '「' + phase.name + '」' : '前のフェーズ';
+      window.notifications.warning(
+        label + 'の記録を取れませんでした。回答はシートに残っているので、授業はこのまま続けられます。記録はあとで取り直せます。',
+        { duration: 10000 }
+      );
+    }
 
     // 送る・終了するが断られたとき。別の画面でボードが切り替わっていた (NOT_ON_BOARD) なら、
     //   案内を出して押せない状態に描き直す。
@@ -6314,6 +6338,7 @@
           window.setLoading(false);
           if (res && res.success) {
             window.showSuccess('授業を保存しました。レッスン一覧から振り返り画面を開けます。');
+            warnIfRecordMissed(res);
             exitLessonCreateMode();
           } else {
             showRunnerFailure(res, '終了失敗');

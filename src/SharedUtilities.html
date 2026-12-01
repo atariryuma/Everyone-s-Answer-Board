@@ -777,23 +777,57 @@
    * @param {...*}   args      サーバ関数に渡す引数
    * @returns {Promise<*>}
    */
-  window.runServer = function (funcName, ...args) {
+  // 返事の来ない呼び出しを、いつかは必ず失敗にする時間。Why: google.script.run は通信が途中で
+  //   切れると成功も失敗も呼ばないことがあり、待っている側 (児童の画面の新着の確かめ) が止まったまま
+  //   になっていた (フェーズを進めても追いつかない)。Apps Script の 1 回の実行は 6 分で必ず終わるので、
+  //   それを過ぎても返事が無ければ、もう返ってこない。読みだけの呼び出しは呼び出し側がもっと短くする。
+  const RUN_SERVER_DEFAULT_TIMEOUT_MS = 390000;
+
+  function runServerWithTimeout_(funcName, timeoutMs, args) {
     return new Promise((resolve, reject) => {
       if (typeof google === 'undefined' || !google.script || !google.script.run) {
         reject(new Error('google.script.run is not available (preview or stand-alone)'));
         return;
       }
-      const fn = google.script.run
-        .withSuccessHandler(resolve)
+      let settled = false;
+      let timer = null;
+      const done = (fn, value) => {
+        if (settled) return;   // 時間切れのあとに届いた返事は捨てる (呼び出し側はもう次へ進んでいる)
+        settled = true;
+        if (timer) clearTimeout(timer);
+        fn(value);
+      };
+      const runner = google.script.run
+        .withSuccessHandler((res) => done(resolve, res))
         .withFailureHandler((err) => {
-          reject(err instanceof Error ? err : new Error(err && err.message ? err.message : String(err)));
-        })[funcName];
+          done(reject, err instanceof Error ? err : new Error(err && err.message ? err.message : String(err)));
+        });
+      const fn = runner[funcName];
       if (typeof fn !== 'function') {
-        reject(new Error('Unknown server function: ' + funcName));
+        done(reject, new Error('Unknown server function: ' + funcName));
         return;
       }
-      fn.apply(null, args);
+      const ms = Number(timeoutMs) > 0 ? Number(timeoutMs) : RUN_SERVER_DEFAULT_TIMEOUT_MS;
+      // 文言に 'timeout' を含める: 自動の再送 (page.js の retryCondition) は時間切れを再送しない。
+      //   返事が無いだけで、サーバで済んでいることもある (失敗とは言い切らない)。
+      timer = setTimeout(() => done(reject,
+        new Error('timeout: ' + funcName + ' の返事がありませんでした (届いたかどうかは分かりません)')), ms);
+      try {
+        fn.apply(runner, args);
+      } catch (err) {
+        // 呼び出しそのものが投げた (引数を送れない等)。見張りも止める。
+        done(reject, err instanceof Error ? err : new Error(String(err)));
+      }
     });
+  }
+
+  window.runServer = function (funcName, ...args) {
+    return runServerWithTimeout_(funcName, RUN_SERVER_DEFAULT_TIMEOUT_MS, args);
+  };
+
+  /** runServer と同じ。返事を待つ時間 (ミリ秒) を決める。読みだけの呼び出し向け。 */
+  window.runServerWithin = function (timeoutMs, funcName, ...args) {
+    return runServerWithTimeout_(funcName, timeoutMs, args);
   };
 
   /**

@@ -1673,6 +1673,20 @@ function __shouldSnapshotPhase_(lessonJson, phaseIdx) {
   return LESSON_INPUT_ROLES.indexOf(__phaseScreenRole_(phases[phaseIdx])) >= 0;
 }
 
+// フェーズを離れるときの記録を取り、授業に入れる。取り損ねたら console.warn を残し、
+//   応答に載せる印 ({ reason, recordPhaseIndex }) を返す。取れたら null。
+//   Why: 取り損ねても授業は止めない (__captureSnapshot_) が、以前は授業の中に reason が残るだけで、
+//   先生は記録が欠けたことを授業のあとまで知らなかった。気づけば、その場で切り替え直すか、
+//   あとで再開して記録を焼き直せる (lesson.recaptureArchive)。
+function __captureLeavingSnapshot_(userId, lessonJson, phaseIdx, lessonId) {
+  const snapshot = __captureSnapshot_(userId, lessonJson, phaseIdx, lessonId);
+  __upsertSnapshot_(lessonJson, snapshot);
+  if (!snapshot || !snapshot.reason) return null;
+  console.warn('[lesson] 記録を取れませんでした', { lessonId, phaseIndex: phaseIdx, reason: snapshot.reason });
+  return { reason: LESSON_RECORD_CAPTURE_FAILED, recordPhaseIndex: phaseIdx };
+}
+const LESSON_RECORD_CAPTURE_FAILED = 'RECORD_CAPTURE_FAILED';
+
 function __upsertSnapshot_(lessonJson, snapshot) {
   // 失敗 capture (reason 付き・中身なし) で、データを持つ既存 snapshot を上書きしない。
   //   Why: 再開した授業のフェーズ切替中に一時的な read 失敗があっても、過去の正常な
@@ -1967,9 +1981,10 @@ function advanceLessonPhase(userId, lessonId, direction, targetIndex, options) {
     //   user config が次 phase の columnMapping を指した状態で capture することになり、
     //   replay が破綻する。capture は config 切替より前 (= 現状 fromIdx) で行う。
     const leaveSnapIdx = __snapshotPhaseOnLeave_(lessonJson, fromIdx);
-    if (leaveSnapIdx >= 0) {
-      __upsertSnapshot_(lessonJson, __captureSnapshot_(userId, lessonJson, leaveSnapIdx, lessonId));
-    }
+    // 取り損ねた印は、切替の成功の応答に載せる (reason: success の応答の診断コード)。
+    const recordFailure = leaveSnapIdx >= 0
+      ? (__captureLeavingSnapshot_(userId, lessonJson, leaveSnapIdx, lessonId) || {})
+      : {};
 
     lessonJson.profileTransitions = lessonJson.profileTransitions || [];
     lessonJson.profileTransitions.push({ ts: new Date().toISOString(), from: fromIdx, to: toIdx });
@@ -2013,7 +2028,7 @@ function advanceLessonPhase(userId, lessonId, direction, targetIndex, options) {
           lesson: (now && now.lesson) || result.lesson,
           activePhaseIndex: nowIdx >= 0 ? nowIdx : toIdx,
           superseded: true
-        });
+        }, recordFailure);
       }
       if (typeof clearDatabaseUserCache_ === 'function') clearDatabaseUserCache_();
       patchResult = applyConfigPatch_(userId, __boardPatchForPhase_(target, lessonJson, lessonId), { publish: false, replaceKeys: ['columnMapping'] });
@@ -2044,7 +2059,7 @@ function advanceLessonPhase(userId, lessonId, direction, targetIndex, options) {
     return createSuccessResponse(`フェーズ ${toIdx + 1}: ${target.name} に切替えました`, {
       lesson: result.lesson,
       activePhaseIndex: toIdx
-    });
+    }, recordFailure);
   } catch (error) {
     logError_('advanceLessonPhase', error);
     return createExceptionResponse(error);
@@ -2148,9 +2163,9 @@ function endLesson(userId, lessonId, options) {
     // 現フェーズの rows を freeze して snapshots に upsert。capture 失敗時は reason 付き空 snapshot
     //   が積まれ、endLesson 自体は成功する (lesson は必ず completed に遷移する原則)。
     const endSnapIdx = __snapshotPhaseOnLeave_(lessonJson, currentIdx);
-    if (endSnapIdx >= 0) {
-      __upsertSnapshot_(lessonJson, __captureSnapshot_(userId, lessonJson, endSnapIdx, lessonId));
-    }
+    const recordFailure = endSnapIdx >= 0
+      ? (__captureLeavingSnapshot_(userId, lessonJson, endSnapIdx, lessonId) || {})
+      : {};
 
     const endedAt = new Date().toISOString();
     const result = __updateLessonRow_(lessonId, {
@@ -2167,7 +2182,7 @@ function endLesson(userId, lessonId, options) {
     return createSuccessResponse('lesson を終了しました。振り返り画面でいつでも再生できます。', {
       lesson: result.lesson,
       reviewUrl: '?mode=review&lessonId=' + encodeURIComponent(lessonId)
-    });
+    }, recordFailure);
   } catch (error) {
     logError_('endLesson', error);
     return createExceptionResponse(error);
@@ -3116,14 +3131,17 @@ function submitLessonAnswer(targetUserId, payload) {
       writtenRow = existingRow;
       if (existingRow > 0) {
         sheet.getRange(existingRow, 1, 1, row.length).setValues([row]);
-        // 空だった名前を書き換えで初めて入れたときは、名前の lock を放す前に確定させる
-        //   (appendRow は下の行番号の読みで確定する)。待っている同じ名前の投稿に、この行が見えるように。
-        if (resolvedName.source === 'claimed' && typeof SpreadsheetApp !== 'undefined' && typeof SpreadsheetApp.flush === 'function') {
-          SpreadsheetApp.flush();
-        }
       } else {
-        writtenRow = __lessonAppendedRow_(sheet.appendRow(row));
+        sheet.appendRow(row);
       }
+      // lock を放す前に、書いた行をシートに確定させる。Why: Apps Script は書き込みを実行の終わりまで
+      //   ためることがあり、確定前に lock を放すと、待っていた同じ児童の送り直し (端末の自動の再送など) が
+      //   「まだ行が無い」と読んで 2 行目を足しうる。同じ名前の照合・回答の削除 (行が繰り上がる) も、
+      //   確定した行を見る。以前は行番号の読み (getLastRow) と名前を初めて入れたときだけに頼っていた。
+      if (typeof SpreadsheetApp !== 'undefined' && SpreadsheetApp && typeof SpreadsheetApp.flush === 'function') {
+        SpreadsheetApp.flush();
+      }
+      if (existingRow <= 0) writtenRow = __lessonAppendedRow_(sheet);
     } finally {
       if (typeof releaseCacheLock_ === 'function') {
         if (nameLock) releaseCacheLock_(nameLockKey, nameLock);

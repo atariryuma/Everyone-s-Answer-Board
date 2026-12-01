@@ -757,6 +757,14 @@ function saveUserConfig_(userId, config, options = {}) {
       });
     }
 
+    // 管理パネルの保存 (saveConfig) は、画面の項目だけを送ってくる。授業がボードにつないだ印は
+    //   サーバだけが書くので、今の値を引き継ぐ。授業の実行中は保存そのものを断る。
+    if (options.clientSave) {
+      const lessonGuard = __guardClientConfigSave_(config, persistedConfig);
+      if (lessonGuard.error) return lessonGuard.error;
+      config = lessonGuard.config;
+    }
+
     const validation = options.isPublish
       ? validatePublishConfig(config, userId)
       : validateAndSanitizeConfig(config, userId);
@@ -894,6 +902,52 @@ function saveUserConfig_(userId, config, options = {}) {
       message: error && error.message ? `Config save error: ${error.message}` : 'Config save error: 詳細不明'
     };
   }
+}
+
+// 授業 (LessonService) だけが書く設定の項目。管理パネルの画面は持っていない。
+const LESSON_OWNED_CONFIG_KEYS_ = ['activeLessonId', 'currentLessonStartedAt'];
+
+/**
+ * 管理パネルの保存 (saveConfig) を、授業がボードにつないだ状態に合わせる。
+ *
+ * Why: 画面は自分の項目 (シート・列・表示) だけを送り、saveUserConfig_ はそれで設定を丸ごと置き換える。
+ *   そのため自動保存のたびに activeLessonId が消えていた。授業を終えたあとに表示を 1 つ触るだけで、
+ *   終えた授業の回答を児童に隠す働き (__computeViewerLessonPhase_) が外れる。別の端末に開いたままの
+ *   古い画面が授業中に保存すると、ボードが前のシートへ戻る (etag が古くても、画面は取り直して 1 回かけ直す)。
+ *   - 印 (LESSON_OWNED_CONFIG_KEYS_) は、送られた値を使わず、今の値を引き継ぐ
+ *   - ボードにつながった授業が実行中なら断る (画面も「授業中は保存しません」で止めている。これはその裏打ち)。
+ *     授業を読めないときは断らない (印は引き継ぐので落ちない。読めないだけで先生の保存を止めない)
+ *
+ * @returns {{config?: Object, error?: Object}}
+ */
+function __guardClientConfigSave_(config, persistedConfig) {
+  const next = Object.assign({}, config);
+  LESSON_OWNED_CONFIG_KEYS_.forEach((k) => {
+    if (persistedConfig && persistedConfig[k] !== undefined && persistedConfig[k] !== null) next[k] = persistedConfig[k];
+    else delete next[k];
+  });
+  const lessonId = next.activeLessonId;
+  if (lessonId && typeof __findLessonByIdCached_ === 'function') {
+    let found = null;
+    try { found = __findLessonByIdCached_(lessonId); } catch (_) { found = null; /* 読めない = 下の「分からない」 */ }
+    if (found && found.lesson && found.lesson.state === 'active') {
+      return {
+        error: createErrorResponse('授業中は、ボードの設定を保存しません。授業の画面から操作してください', null,
+          { error: 'LESSON_ACTIVE' })
+      };
+    }
+    // 授業が読めない (429 など。notFound は消した授業なので読めている): 実行中かもしれないので、
+    //   ボードが読むシート・列を変える保存だけを断る。表示の設定などは保存してよい。
+    const unknown = !found || (!found.lesson && !found.notFound);
+    const sourceOf = (c) => JSON.stringify([c && c.spreadsheetId, c && c.sheetName, (c && c.columnMapping) || null]);
+    if (unknown && persistedConfig && sourceOf(persistedConfig) !== sourceOf(next)) {
+      return {
+        error: createErrorResponse('いま授業の状態を確かめられませんでした。少し待ってから、もう一度変えてください', null,
+          { error: 'LESSON_STATE_UNKNOWN' })
+      };
+    }
+  }
+  return { config: next };
 }
 
 /**

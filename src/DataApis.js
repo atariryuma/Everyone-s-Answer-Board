@@ -1762,9 +1762,10 @@ function saveConfig(config, options = {}) {
       return createUserNotFoundError();
     }
 
+    // clientSave: 画面から来た保存。授業だけが書く印を引き継ぎ、授業の実行中は断る (__guardClientConfigSave_)。
     const saveOptions = options.isDraft ?
-      { isDraft: true } :
-      { isMainConfig: true };
+      { isDraft: true, clientSave: true } :
+      { isMainConfig: true, clientSave: true };
 
     const result = saveUserConfig_(user.userId, config, saveOptions);
 

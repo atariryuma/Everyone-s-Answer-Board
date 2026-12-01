@@ -780,6 +780,12 @@ function deleteAnswerRow(userId, rowIndex, expectedTimestamp, expectedIdentity) 
       }
 
       sheet.deleteRows(rowIndex, 1);
+      // lock を放す前に削除をシートに確定させる。Why: Apps Script は書き込みを実行の終わりまで
+      //   ためることがあり、確定前に lock を放すと、待っていた置き直し (行番号で書く) が削除前の
+      //   並びを読んで、繰り上がった別の児童の行を上書きしうる (Google の LockService の例も同じ順)。
+      if (typeof SpreadsheetApp !== 'undefined' && SpreadsheetApp && typeof SpreadsheetApp.flush === 'function') {
+        SpreadsheetApp.flush();
+      }
     } finally {
       if (typeof releaseCacheLock_ === 'function') releaseCacheLock_(structKey, structLock);
     }

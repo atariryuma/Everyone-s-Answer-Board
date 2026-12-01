@@ -2517,6 +2517,54 @@ test('submitLessonAnswer: lock が取れなければ書かずに断る (二重�
   assert.equal(h.nativeSheets.get('phase1')._data.length, before, '行を足さない');
 });
 
+// 2026-12-02 (公開授業のあとの候補 3): 書いた行を確定してから lock を放す。
+//   Apps Script は書き込みを実行の終わりまでためることがあり、確定前に放すと、待っていた同じ児童の
+//   送り直しが「まだ行が無い」と読んで 2 行目を足しうる。
+test('submitLessonAnswer: 足したときも書き換えたときも、lock を放す前に書き込みを確定する (flush)', () => {
+  const h = loadContext();
+  const lessonId = startNativeLesson(h);
+  h.context.getConfigOrDefault = withActiveLesson(lessonId);
+  const events = [];
+  h.context.acquireCacheLock_ = () => 'tok';
+  h.context.releaseCacheLock_ = () => events.push('release');
+  h.context.SpreadsheetApp.flush = () => events.push('flush');
+
+  assert.equal(submitAs(h, 'child1@example.com', { lessonId, phaseIndex: 0, numericX: 4, numericY: 2, reason: 'A' }).success, true);
+  assert.deepEqual(events, ['flush', 'release'], '足した行 (append)');
+  events.length = 0;
+  assert.equal(submitAs(h, 'child1@example.com', { lessonId, phaseIndex: 0, numericX: 3, numericY: 2, reason: 'B' }).success, true);
+  assert.deepEqual(events, ['flush', 'release'], '書き換えた行 (update)');
+  const rows = h.nativeSheets.get('phase1')._data.slice(1).filter((r) => r[1] === 'child1@example.com');
+  assert.equal(rows.length, 1, '同じ児童の行は 1 つ');
+});
+
+// 2026-12-02 (候補 6): フェーズを離れるときの記録を取り損ねたら、成功の応答に印を載せる。
+test('advanceLessonPhase / endLesson: 記録を取り損ねたら reason: RECORD_CAPTURE_FAILED を返す (授業は進む)', () => {
+  const h = loadContext();
+  const lessonId = startNativeLesson(h);
+  h.context.getPublishedSheetData = () => ({ success: false, error: 'quota' });   // ボードの読みが落ちた
+  const adv = h.context.advanceLessonPhase('u1', lessonId, 'next');
+  assert.equal(adv.success, true, '切替は止めない');
+  assert.equal(adv.data.activePhaseIndex, 1);
+  assert.equal(adv.reason, 'RECORD_CAPTURE_FAILED');
+  assert.equal(adv.recordPhaseIndex, 0, '取り損ねたのは「考える」の記録');
+
+  // 「出会う」を離れて終える: 出会うは「考える」を取り直すので、ここでも記録を取る。
+  const end = h.context.endLesson('u1', lessonId);
+  assert.equal(end.success, true, '終了も止めない');
+  assert.equal(end.reason, 'RECORD_CAPTURE_FAILED');
+});
+
+test('advanceLessonPhase: 記録が取れたときは reason を載せない', () => {
+  const h = loadContext();
+  const lessonId = startNativeLesson(h);
+  h.context.__writeArchiveRows_ = (_id, _idx, rows) => ({ sheet: 'lesson_responses', startRow: 2, rowCount: rows.length });
+  const adv = h.context.advanceLessonPhase('u1', lessonId, 'next');
+  assert.equal(adv.success, true);
+  assert.equal(adv.reason, undefined);
+  assert.equal(adv.error, undefined, 'success の応答に error を載せない');
+});
+
 // =====================================================================
 // 名前はサーバが決める (2026-11-09 レビュー #18: ほかの児童の名前で投稿できた)
 //   名簿は無いので、この授業の回答シートにある「メール → 名前」の対応を使う。
