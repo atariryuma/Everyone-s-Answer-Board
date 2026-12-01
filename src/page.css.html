@@ -7,9 +7,8 @@
 
 /* =============================================================================
  * Header: Bento Grid 2-3 row layout
- *   - Row 1: identity + phase pills + filters + admin actions
+ *   - Row 1: identity + phase pills + filters + status + theme
  *   - Row 2: 設問テキスト (中央配置で focus)
- *   - body.is-editor / .is-viewer で editor-only 要素を CSS で表示制御
  * ============================================================================= */
 .eab-header {
   padding: 0.6rem 1rem;
@@ -145,50 +144,6 @@
 .eab-status:empty {
   display: none;
 }
-.eab-icon-btn {
-  background: transparent;
-  border: 1px solid var(--theme-border-subtle);
-  border-radius: var(--radius-md);
-  padding: 0.3rem 0.4rem;
-  color: var(--theme-text-muted);
-  transition: background-color var(--transition-quick), color var(--transition-quick), transform var(--transition-quick);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-.eab-icon-btn:hover {
-  background: var(--theme-accent-cyan-soft);
-  color: var(--theme-spinner);
-}
-.eab-icon-btn:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--theme-accent-cyan) 60%, transparent);
-  outline-offset: 1px;
-}
-/* 「公開を終了」は destructive アクション。常時 flat orange だと閲覧 UI で目立ちすぎるので、
-   通常時は subtle (border + faded orange)、hover で saturate するパターン。 */
-.eab-end-pub-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  padding: 0.3rem 0.55rem;
-  background: color-mix(in srgb, var(--theme-accent-destructive) 18%, transparent);
-  border: 1px solid color-mix(in srgb, var(--theme-accent-destructive) 55%, transparent);
-  border-radius: var(--radius-md);
-  color: #fdba74;
-  font-size: var(--font-size-xs);
-  font-weight: 500;
-  transition: background-color var(--transition-quick), color var(--transition-quick), border-color var(--transition-quick);
-}
-.eab-end-pub-btn:hover {
-  background: color-mix(in srgb, var(--theme-accent-destructive) 90%, transparent);
-  border-color: color-mix(in srgb, var(--theme-accent-destructive) 90%, transparent);
-  color: #ffffff;
-}
-.eab-end-pub-btn:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--theme-accent-destructive) 70%, transparent);
-  outline-offset: 1px;
-}
-
 /* Row 2: 設問テキスト (中央配置、ピンクで focus) */
 .eab-row-question {
   display: flex;
@@ -226,20 +181,6 @@
 @media (min-width: 640px) { .eab-question { font-size: var(--font-size-2xl); } }
 @media (min-width: 768px) { .eab-question { font-size: var(--font-size-3xl); } }
 @media (min-width: 1024px) { .eab-question { font-size: 2.1rem; } }
-
-/* Editor-only visibility via body class:
- *   設計: setupEditorState() で body.classList.toggle('is-editor', isEditor)。
- *   editor-only クラスを CSS で hidden 制御することで
- *   従来の .hidden JS トグルを排除し、保守性向上。 */
-body:not(.is-editor) .editor-only {
-  display: none !important;
-}
-/* Admin-mode-only visibility:
- *   ⚙ クリックで toggleAdminMode が body.admin-mode を toggle する。
- *   .admin-mode-only 要素は管理モード ON 時のみ表示 (destructive action のための二段階確認)。 */
-body:not(.admin-mode) .admin-mode-only {
-  display: none !important;
-}
 
 /* Mobile: Row 1 を縦積み (auto-flow) — タブ/フィルタが折り返さないように個別行に */
 @media (max-width: 768px) {
@@ -449,12 +390,6 @@ html, body {
 .fade-in {
   animation: fadeIn var(--animation-slow) ease-out;
 }
-.admin-toggle {
-  transition: background-color var(--animation-normal) var(--transition-easing);
-}
-.admin-toggle:hover {
-  background-color: color-mix(in srgb, var(--brand-accent-light) 10%, transparent);
-}
 
 /* Notification Banner Base and Animation Classes
    v2892: 旧実装は Tailwind の inline chain (bg-gradient / rounded-full / shadow-xl …) を
@@ -632,9 +567,6 @@ html, body {
 .opinion-text {
   /* 右上の ★ (highlight-badge, 1.5rem) と重ならないよう逃げを作る */
   padding-right: 1.75rem;
-  /* 管理機能 ON のときは削除ボタン (32px, right:8px) も乗るので更に広げる。
-     以前は逃げが無く、見出しがボタンの下に潜って読めなくなっていた
-     (「自分の考え」「ルールが必要」等が隠れる)。 */
   -webkit-line-clamp: 3;
   line-clamp: 3;
   font-size: 1.0625rem;
@@ -694,8 +626,8 @@ html, body {
   border-top: 2px solid var(--theme-spinner);
 }
 /* ---- 回答への操作列 (カード / モーダル / 分布の意見一覧で共通) ----
-   リアクション・ハイライト・削除を同じ大きさの丸ボタンで並べる。
-   編集者の操作 (ハイライト / 削除) は細い区切りで右に分ける。 */
+   リアクション・ハイライトを同じ大きさの丸ボタンで並べる。
+   編集者の操作 (ハイライト) は細い区切りで右に分ける。 */
 .answer-actions {
   display: flex;
   align-items: center;
@@ -751,10 +683,6 @@ body.highlight-busy .highlight-btn:not(.loading) {
   cursor: progress;
 }
 .highlight-btn.loading { cursor: progress; }
-.delete-answer-btn:hover {
-  border-color: var(--theme-status-error-strong);
-  background: var(--theme-status-error-soft);
-}
 /* モーダルは投影を想定して一回り大きく */
 .answer-actions--lg .answer-action-btn {
   min-height: 2.75rem;

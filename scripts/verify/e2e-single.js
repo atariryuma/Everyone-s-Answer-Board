@@ -103,7 +103,8 @@ check('掲示板', '再回答の許可を切り替える (setFormAllowResubmit)'
 const headers = (analysis && analysis.headers) || [];
 check('掲示板', '児童の回答を入れる (フォームの回答のかわりに行を足す)', () => {
   const rows = STUDENT.map((email, i) => headers.map((h) => {
-    if (/タイムスタンプ/.test(h)) return '';
+    // フォームの回答と同じく時刻を入れる (管理パネルの見せない・削除は時刻で行を照合する)。
+    if (/タイムスタンプ/.test(h)) return new Date(Date.now() - (STUDENT.length - i) * 60000).toISOString();
     if (/メール/.test(h)) return email;
     if (/クラス/.test(h)) return CLS;
     if (/名前/.test(h)) return `けんしょう${i + 1}`;
@@ -145,12 +146,35 @@ check('児童(掲示板)', 'リアクションを付ける (addReaction)', () =>
 });
 check('先生(掲示板)', 'ハイライト (toggleHighlight)', () => { const r = inv('toggleHighlight', [userId, firstRow.rowIndex]); return { pass: ok(r), note: ok(r) ? '' : text(r) }; });
 check('先生(掲示板)', '見出しの確認 (validateHeaderIntegrity)', () => { const r = inv('validateHeaderIntegrity', [userId]); return { pass: ok(r), note: ok(r) ? '' : text(r) }; });
-check('先生(掲示板)', '回答を消す (deleteAnswerRow)', () => {
-  const b = inv('getPublishedSheetData', [null, 'newest', true, userId]);
-  const last = rowsOf(b)[rowsOf(b).length - 1];
-  const r = inv('deleteAnswerRow', [userId, last.rowIndex, last.timestamp]);
-  const after = rowsOf(inv('getPublishedSheetData', [null, 'newest', false, userId], STUDENT[0])).length;
-  return { pass: ok(r) && after === 1, note: ok(r) ? `残り ${after} 行` : text(r) };
+// 管理パネルの回答一覧 (ボードの管理モードを移したもの。2026-12-01)。名前・リアクションの数・見せない・削除。
+const panel = (operation, params, as) => inv('dispatchAdminOperation', [operation, Object.assign({ userId }, params || {})], as);
+let panelRows = [];
+check('先生(管理パネル)', '回答の一覧 (board.answers): 名前とリアクションの数が見える', () => {
+  const r = panel('board.answers');
+  panelRows = (ok(r) && r.data && r.data.rows) || [];
+  const liked = panelRows.find((x) => x.rowIndex === firstRow.rowIndex);
+  return { pass: ok(r) && panelRows.length === 2 && panelRows.every((x) => x.name || x.email) && liked && liked.reactions.LIKE >= 1,
+    note: ok(r) ? `${panelRows.length} 件・いいね ${liked ? liked.reactions.LIKE : '-'}` : text(r) };
+});
+check('児童(管理パネル)', '児童は回答の一覧・見せない・削除を呼べない', () => {
+  const row = panelRows[0] || {};
+  const p = { rowIndex: row.rowIndex, spreadsheetId: sheet.id, sheetName: sheet.name, expectedTimestamp: String(row.timestamp || 't') };
+  const res = [panel('board.answers', {}, STUDENT[0]), panel('board.toggleHidden', p, STUDENT[0]), panel('board.deleteAnswer', p, STUDENT[0])];
+  // 通信の失敗で合格にしない: 断られた理由が「持ち主でない」(FORBIDDEN) であることまで見る。
+  return { pass: res.every((x) => x && x.success === false && x.error === 'FORBIDDEN'), note: res.map(text).join(' / ') };
+});
+check('先生(管理パネル)', '見せないにすると、児童のボードから外れる (board.toggleHidden)', () => {
+  const last = panelRows[panelRows.length - 1];
+  const r = panel('board.toggleHidden', { rowIndex: last.rowIndex, spreadsheetId: sheet.id, sheetName: sheet.name, expectedTimestamp: last.timestamp, expectedEmail: last.email });
+  const seen = rowsOf(inv('getPublishedSheetData', [null, 'newest', false, userId], STUDENT[1])).length;
+  return { pass: ok(r) && r.hidden === true && seen === 1, note: ok(r) ? `児童に見える行 ${seen}` : text(r) };
+});
+check('先生(管理パネル)', '見せないにした回答を削除する (board.deleteAnswer)', () => {
+  const last = panelRows[panelRows.length - 1];
+  const r = panel('board.deleteAnswer', { rowIndex: last.rowIndex, spreadsheetId: sheet.id, sheetName: sheet.name, expectedTimestamp: last.timestamp });
+  const after = ((panel('board.answers').data || {}).rows || []).length;
+  const seen = rowsOf(inv('getPublishedSheetData', [null, 'newest', false, userId], STUDENT[0])).length;
+  return { pass: ok(r) && after === 1 && seen === 1, note: ok(r) ? `一覧 ${after} 件・児童 ${seen} 行` : text(r) };
 });
 check('先生(掲示板)', '公開を終了する → 児童は読めない (unpublishBoard)', () => {
   const r = inv('unpublishBoard', [userId]);

@@ -469,6 +469,8 @@
     .live-del-btn:hover:not(:disabled) { color: var(--status-error); border-color: var(--status-error); }
     .live-del-btn:disabled { opacity: 0.45; cursor: default; }
     .live-del-btn.is-busy { cursor: progress; }
+    /* 回答の一覧 (フォームのボード): リアクションの数は名前の下に小さく */
+    .board-answer-counts { display: flex; gap: var(--space-3); margin-top: var(--space-1); font-size: var(--font-size-xs); color: var(--theme-text-muted); }
     /* 理由は 4 行で畳み、押すと全文 */
     .live-reason {
       margin: var(--space-2) 0 0; font-size: var(--font-size-sm); line-height: 1.55;
@@ -1058,6 +1060,21 @@
           </div>
         </div>
 
+      </section>
+
+      <!-- ⑤ 回答の一覧 (フォームのボード)。名前とリアクションの数を見て、「ほかの児童に見せない」と削除をする。
+           ボードは電子黒板に映るので、名前・数・削除はボードに出さず、ここだけに置く (2026-11-17 の決定)。
+           開いている間だけ読む (閉じている間はサーバを呼ばない)。 -->
+      <section class="subsection">
+        <details id="board-answers" class="admin-collapsible">
+          <summary class="cursor-pointer text-sm text-theme-secondary select-none py-1">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="#i-table"></use></svg>
+            回答の一覧（名前・リアクションの数・見せない・削除）
+          </summary>
+          <p class="text-xs text-theme-muted mt-2">目のボタンで、その回答をほかの児童のボードから外します（本人の画面には残ります）。見せないにした回答だけ、削除できます。</p>
+          <p id="board-answers-status" class="text-xs text-theme-muted mt-2" aria-live="polite"></p>
+          <div id="board-answers-list" class="live-list mt-2"></div>
+        </details>
       </section>
 
 

@@ -32,7 +32,7 @@ function loadApp() {
   vm.runInContext(js, ctx, { filename: 'page.js.html' });
   const App = vm.runInContext('StudyQuestApp', ctx);
   const app = Object.create(App.prototype);
-  app.state = { userId: 'u1', isEditor: false, lessonPhase: null, showCounts: false, showAdminFeatures: false };
+  app.state = { userId: 'u1', isEditor: false, lessonPhase: null, showCounts: false };
   app.reactionTypes = [{ key: 'LIKE', icon: 'hand-thumb-up' }, { key: 'UNDERSTAND', icon: 'lightbulb' }, { key: 'CURIOUS', icon: 'magnifying-glass-plus' }];
   app.getIcon = (name) => '<svg data-icon="' + name + '"></svg>';
   return { app, ctx };

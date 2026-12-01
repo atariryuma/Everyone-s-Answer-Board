@@ -11,7 +11,7 @@
    *
    * gasRun (line ~921): cache + retry + withUserObject + null guard を組み込んだ
    *   コア API wrapper。 runServer より高機能なので、 page.js 内では gasRun を使う。
-   *   ボード関連以外の単発 API 呼び出し (deleteAnswerRow 等) は runServer を直接使う。
+   *   ボード関連以外の単発 API 呼び出し は runServer を直接使う。
    *
    * 可視化モードの実装は別ファイル: page.viz.js.html (prototype 拡張)。
    * ===================================================================== */
@@ -84,8 +84,6 @@
         sizeSlider: document.getElementById('sizeSlider'),
         sliderValue: document.getElementById('sliderValue'),
         headingLabel: document.getElementById('headingLabel'),
-        endPublicationBtn: document.getElementById('endPublicationBtn'),
-        adminToggleBtn: document.getElementById('adminToggleBtn'),
         themeToggleHost: document.getElementById('themeToggleHost'),
         answerCount: document.getElementById('answerCount'),
         answerModalContainer: document.getElementById('answerModalContainer'),
@@ -163,7 +161,6 @@
       this.state.displayMode = window.displayMode;
 
       this.handlers = {};
-      this.adminModeVerified = false; // 管理モード切り替え時の権限確認フラグ
       this.pendingReactions = new Map();
       this.reactionDebounceTimeouts = new Map(); // 行単位デバウンシング用（300ms）
       this.reactionEventListeners = new Map(); // 処理完了通知用
@@ -183,7 +180,7 @@
       this.reactionStorageKey = 'reactions_'+ currentUserIdentifier + '_' + safeSheetName;
 
       this.gas = {
-        getPublishedSheetData: (classFilter, sort, adminMode, targetUserId) => this.runGas('getPublishedSheetData', classFilter, sort, adminMode, targetUserId),
+        getPublishedSheetData: (classFilter, sort, _adminMode, targetUserId) => this.runGas('getPublishedSheetData', classFilter, sort, false, targetUserId),
         getNotificationUpdate: (targetUserId, options) => this.runGas('getNotificationUpdate', targetUserId, options),
         addReaction: (rowIndex, reaction, sheetName) => this.runGas('addReaction', this.state.userId, rowIndex, reaction),
         toggleHighlight: (rowIndex, sheetName) => this.runGas('toggleHighlight', this.state.userId, rowIndex),
@@ -371,23 +368,10 @@
      *  CLAUDE.md準拠: Simplified editor state setup
      */
     setupEditorState() {
-      // body class で editor/viewer 表示制御を統一。.editor-only クラスが CSS で
-      //   body:not(.is-editor) のとき display:none になるので JS の hidden トグルは不要。
       const isEditor = !!window.isEditor;
       this.state.isEditor = isEditor;
       document.body.classList.toggle('is-editor', isEditor);
       document.body.classList.toggle('is-viewer', !isEditor);
-      if (this.elements.adminToggleBtn) {
-        if (isEditor) {
-          this.elements.adminToggleBtn.classList.remove('hidden');
-          this.elements.adminToggleBtn.removeAttribute('hidden');
-          this.elements.adminToggleBtn.style.display = '';
-        } else {
-          this.elements.adminToggleBtn.classList.add('hidden');
-          this.elements.adminToggleBtn.setAttribute('hidden', '');
-          this.elements.adminToggleBtn.style.display = 'none';
-        }
-      }
     }
 
     /**
@@ -488,17 +472,7 @@
       this.handlers.onModalReactionClick = (e) => {
         const btn = e.target.closest('.reaction-btn');
         const highlightBtn = e.target.closest('.highlight-btn');
-        const deleteBtn = e.target.closest('.delete-answer-btn');
-
-        if (deleteBtn) {
-          const id = deleteBtn.dataset.rowIndex;
-          if (!id) return;
-          // 削除できたら (= 一覧から消えていたら) モーダルも閉じる。
-          Promise.resolve(this.confirmDeleteAnswer(id)).then(() => {
-            const still = (this.state.currentAnswers || []).some(r => String(r.rowIndex) === String(id));
-            if (!still) this.hideAnswerModal();
-          });
-        } else if (highlightBtn) {
+        if (highlightBtn) {
           const id = highlightBtn.dataset.rowIndex;
           if (id) {
             this.handleHighlight(id);
@@ -537,18 +511,6 @@
       if (this.elements.sortOrder) {
         this.elements.sortOrder.addEventListener('change', this.handlers.onSortOrderChange);
       }
-      if (this.elements.endPublicationBtn) {
-        this.handlers.onEndPublicationClick = () => this.endPublication();
-        this.elements.endPublicationBtn.addEventListener('click', this.handlers.onEndPublicationClick);
-      }
-      if (this.elements.adminToggleBtn) {
-        if (this.handlers.onAdminToggleClick) {
-          this.elements.adminToggleBtn.removeEventListener('click', this.handlers.onAdminToggleClick);
-        }
-        this.handlers.onAdminToggleClick = () => this.toggleAdminMode();
-        this.elements.adminToggleBtn.addEventListener('click', this.handlers.onAdminToggleClick);
-      }
-
       if (this.elements.refreshContentBtn) {
         const refreshBtn = this.elements.refreshContentBtn;
         this.handlers.onRefreshContentClick = async () => {
@@ -858,13 +820,6 @@
           return;
         }
 
-        const deleteBtn = e.target.closest('.delete-answer-btn');
-        if (deleteBtn) {
-          e.stopPropagation(); // イベントの伝播を止める
-          this.confirmDeleteAnswer(rowIndex);
-          return;
-        }
-
         const highlightBtn = e.target.closest('.highlight-btn');
         if (highlightBtn) {
           e.stopPropagation(); // 重要: 同様にイベントの伝播を停止
@@ -929,7 +884,7 @@
       const mappedArgs = args;
 
       const cacheKey = funcName + JSON.stringify(mappedArgs);
-      const isStateChanging = ['toggleHighlight', 'addReaction', 'submitLessonAnswer', 'deleteAnswerRow'].includes(funcName);
+      const isStateChanging = ['toggleHighlight', 'addReaction', 'submitLessonAnswer'].includes(funcName);
 
       // 同時実行の上限は「読み」にだけかける。児童の送信やリアクションは polling と読み直しが重なった
       //   タイミングだけで落ちていた (英語の 'Too many concurrent requests' がそのまま出る)。
@@ -985,8 +940,8 @@
         }
       }, {
         // 自動の再送は冪等な呼び出しだけ (読み取り 2 回、送信 1 回)。押すたびに反転する操作
-        //   (ハイライト / リアクション) と削除は再送しない: 最初の送信が実は届いていた場合、
-        //   再送で元に戻る / 別の行を消す。業界標準 (AWS Builders' Library / Google Cloud の
+        //   (ハイライト / リアクション) は再送しない: 最初の送信が実は届いていた場合、
+        //   再送で元に戻る。業界標準 (AWS Builders' Library / Google Cloud の
         //   retry strategy) も「副作用のある API は冪等でなければ再送しない」。
         //   送信 (submitLessonAnswer) は 1 児童 1 フェーズ 1 行の上書きなので、再送しても行は増えない。
         maxRetries: this.__retryBudgetFor(funcName),
@@ -1015,9 +970,9 @@
       return promise;
     }
 
-    // 自動再送の回数。冪等でない (反転・削除) 呼び出しは 0。
+    // 自動再送の回数。冪等でない (反転) 呼び出しは 0。
     __retryBudgetFor(funcName) {
-      if (['toggleHighlight', 'addReaction', 'deleteAnswerRow'].includes(funcName)) return 0;
+      if (['toggleHighlight', 'addReaction'].includes(funcName)) return 0;
       // 更新の確かめは数秒後にまた呼ぶ (失敗が続けば間隔も伸びる)。Why: 混んでいるときの失敗
       //   (service invoked too many times 等) をすぐ 2 回呼び直すと、1 人 3 実行に増えて混雑を深めていた。
       if (funcName === 'getNotificationUpdate') return 0;
@@ -1043,38 +998,6 @@
       }
 
       return enhancedError;
-    }
-
-    updateAdminButtonUI() {
-      if (this.elements.adminToggleBtn && this.state.isEditor) {
-        this.elements.adminToggleBtn.classList.remove('hidden');
-        this.elements.adminToggleBtn.removeAttribute('hidden');
-
-        if (this.state.showAdminFeatures) {
-          this.elements.adminToggleBtn.classList.remove('text-theme-muted');
-          this.elements.adminToggleBtn.classList.add('bg-cyan-600', 'hover:bg-cyan-700', 'text-white', 'shadow-lg', 'ring-2', 'ring-cyan-400/50');
-        } else {
-          this.elements.adminToggleBtn.classList.remove('bg-cyan-600', 'hover:bg-cyan-700', 'text-white', 'shadow-lg', 'ring-2', 'ring-cyan-400/50');
-          this.elements.adminToggleBtn.classList.add('text-theme-muted');
-        }
-      } else {
-        if (this.elements.adminToggleBtn) {
-          this.elements.adminToggleBtn.classList.add('hidden');
-          this.elements.adminToggleBtn.setAttribute('hidden', '');
-        }
-      }
-    }
-
-    updateEndPublicationButtonUI() {
-      if (this.elements.endPublicationBtn) {
-        if (this.state.showAdminFeatures) {
-          this.elements.endPublicationBtn.classList.remove('hidden');
-          this.elements.endPublicationBtn.removeAttribute('hidden');
-        } else {
-          this.elements.endPublicationBtn.classList.add('hidden');
-          this.elements.endPublicationBtn.setAttribute('hidden', '');
-        }
-      }
     }
 
     handleError(error, type = 'general', showUser = false) {
@@ -2941,9 +2864,6 @@
       if (this.elements.sortOrder && this.handlers.onSortOrderChange) {
         this.elements.sortOrder.removeEventListener('change', this.handlers.onSortOrderChange);
       }
-      if (this.elements.adminToggleBtn && this.handlers.onAdminToggleClick) {
-        this.elements.adminToggleBtn.removeEventListener('click', this.handlers.onAdminToggleClick);
-      }
       if (this.handlers.onDocumentKeydown) {
         document.removeEventListener('keydown', this.handlers.onDocumentKeydown);
       }
@@ -3009,9 +2929,6 @@
       }
       if (this.elements.dismissBannerBtn && this.handlers.onDismissBannerClick) {
         this.elements.dismissBannerBtn.removeEventListener('click', this.handlers.onDismissBannerClick);
-      }
-      if (this.elements.endPublicationBtn && this.handlers.onEndPublicationClick) {
-        this.elements.endPublicationBtn.removeEventListener('click', this.handlers.onEndPublicationClick);
       }
 
       this.eventDelegationSetup = false;
@@ -3592,9 +3509,6 @@
       if (this.state.isReviewMode) {
         return this.__buildReviewPhaseResult(fetchParams);
       }
-      if (fetchParams.showAdminFeatures == null || fetchParams.showAdminFeatures === undefined) {
-        fetchParams.showAdminFeatures = window.UNIFIED_CONFIG?.isAdminUser || this.state?.isAdminUser || false;
-      }
 
       try {
         let result;
@@ -3603,14 +3517,14 @@
           result = await this.runGas('getPublishedSheetData',
             fetchParams.classFilter,
             fetchParams.sortOrder,
-            fetchParams.showAdminFeatures || false,  // adminMode
+            false,
             fetchParams.userId  // targetUserId（クロスユーザーアクセス）
           );
         } else {
           result = await this.runGas('getPublishedSheetData',
             fetchParams.classFilter,
             fetchParams.sortOrder,
-            fetchParams.showAdminFeatures || false,  // adminMode
+            false,
             null  // null for self-access
           );
         }
@@ -3752,11 +3666,6 @@
       } finally {
         this.state.isLoading = false;
         this.resumeRenderOptimization();
-
-        if (config.preserveAdminMode) {
-          this.state.showAdminFeatures = true;
-          this.updateAdminButtonUI();
-        }
 
         const pending = this.state.__pendingReload;
         if (pending) {
@@ -3956,7 +3865,6 @@
         userId: this.state.userId,
         classFilter,
         sortOrder: config.sortOrder,
-        showAdminFeatures: this.state.showAdminFeatures,
         requestedSheetName: config.requestedSheetName,
         bypassCache: config.bypassCache || false
       };
@@ -4379,8 +4287,8 @@
           }
         }
 
-        if (!oldData || oldData.name !== newData.name) {
-          const nameElement = card.querySelector('.font-bold');
+        if (this.state.displayMode === 'named' && (!oldData || oldData.name !== newData.name)) {
+          const nameElement = card.querySelector('.name-display .font-bold');
           if (nameElement) {
             nameElement.textContent = newData.name || '';
           }
@@ -4655,9 +4563,7 @@
 
     /**
      * 回答への操作を 1 つの部品で作る。カード / 詳細モーダル / 分布の意見一覧、どこでも同じ。
-     *   左: リアクション (全員)。右: ハイライト (編集者)、削除 (管理モード)。
-     *   Why 1 か所か: 以前はカード・モーダル・一覧で 3 通りの生成があり、大きさも並びも
-     *   違っていた (モーダルの星だけ小さい、削除はカードの隅にしか無い、など)。
+     *   左: リアクション (全員)。右: ハイライト (編集者)。
      * @param {Object} safeData - { rowIndex, reactions, highlight }
      * @param {Object} [opts] - { size: 'card' | 'modal', reactionsOnly?: boolean }
      */
@@ -4686,11 +4592,6 @@
         editor += '<button type="button" class="answer-action-btn highlight-btn like-btn' + (on ? ' reacted' : '') + '" ' +
           'aria-label="' + (on ? 'ハイライトを解除する' : 'ハイライトする') + '" aria-pressed="' + on + '" title="' + (on ? 'ハイライトを解除' : 'ハイライト') + '" ' +
           'data-row-index="' + safeData.rowIndex + '">' + this.getIcon('star', iconCls, on) + '</button>';
-        if (this.state.showAdminFeatures) {
-          editor += '<button type="button" class="answer-action-btn delete-answer-btn text-theme-status-error" ' +
-            'aria-label="この回答を削除" title="この回答を削除" data-row-index="' + safeData.rowIndex + '">' +
-            '<svg class="icon ' + iconCls + '" aria-hidden="true"><use href="#i-trash"></use></svg></button>';
-        }
       }
       // 何も無ければ空の枠も出さない (授業モードで押すものが無いときに余白だけ残さない)。
       if (!reactions && !editor) return '';
@@ -5687,297 +5588,6 @@
     }
 
     /**
-     * 削除確認モーダルを表示
-     * @param {string} rowIndex - 削除対象の行インデックス
-     */
-    async confirmDeleteAnswer(rowIndex) {
-      try {
-        const answerData = this.state.currentAnswers.find(answer => String(answer.rowIndex) === String(rowIndex)
-        );
-
-        if (!answerData) {
-          console.error('削除対象の回答が見つかりません:', rowIndex);
-          return;
-        }
-
-        const confirmed = await this.showDeleteConfirmationModal(answerData);
-        if (confirmed) {
-          // identity verification 用に timestamp を渡す。 サーバ側で実シートの当該行と
-          //   照合し、 index ずれによる誤削除を防ぐ。
-          await this.deleteAnswer(rowIndex, answerData.timestamp);
-        }
-      } catch (error) {
-        console.error('削除確認処理エラー:', error);
-        if (window.notifications) {
-          window.notifications.error('削除処理でエラーが発生しました。', 3000);
-        }
-      }
-    }
-
-    /**
-     * 削除確認モーダルを表示
-     * @param {Object} answerData - 削除対象の回答データ
-     * @returns {Promise<boolean>} 削除確認の結果
-     */
-    /**
-     * 回答削除の確認。canonical API (modals.confirm) に委譲する。
-     * 旧実装はモーダルを手書きしており、Escape / backdrop / フォーカスの扱いを
-     * 共有コンポーネントと二重に持っていた。本文は whitespace-pre-wrap で
-     * 改行が保たれるので、抜粋と警告文はそのまま伝わる。
-     */
-    showDeleteConfirmationModal(answerData) {
-      const opinion = String(answerData.opinion || '');
-      const excerpt = opinion.length > 100 ? opinion.slice(0, 100) + '…' : opinion;
-      const lines = ['削除対象の回答:', '「' + excerpt + '」'];
-      if (answerData.name) lines.push('回答者: ' + answerData.name);
-      lines.push('', 'この操作は取り消せません。スプレッドシートから該当の行が完全に削除されます。');
-      return window.modals.confirm(lines.join('\n'), {
-        title: '回答を削除しますか？',
-        okLabel: '削除実行',
-        variant: 'danger'
-      });
-    }
-
-    /**
-     * 回答を削除する
-     * @param {string} rowIndex - 削除対象の行インデックス
-     * @param {string} [expectedTimestamp] - 対象行の timestamp（サーバの identity verification 用）
-     */
-    async deleteAnswer(rowIndex, expectedTimestamp) {
-      try {
-        if (window.notifications) {
-          window.notifications.info('回答を削除中...', 2000);
-        }
-
-        const result = await runServer('deleteAnswerRow', this.state.userId, parseInt(rowIndex), expectedTimestamp);
-
-        if (result.success) {
-          if (window.notifications) {
-            window.notifications.success('回答を削除しました', 3000);
-          }
-
-          this.dismissNewContentBanner();
-
-          await this.refreshAfterDelete(rowIndex);
-
-        } else {
-          throw new Error(result.message || '削除に失敗しました');
-        }
-      } catch (error) {
-        console.error('削除処理エラー:', error);
-        if (window.notifications) {
-          window.notifications.error(`削除に失敗しました: ${error.message}`, 5000);
-        }
-
-      }
-    }
-
-    /**
-     * 削除後の画面更新（最適化版 - 不要な全リセット削除）
-     * @param {string} deletedRowIndex - 削除された行インデックス
-     */
-    async refreshAfterDelete(deletedRowIndex) {
-      try {
-        const currentAdminState = this.state.showAdminFeatures;
-
-        const initialCount = this.state.currentAnswers?.length || 0;
-
-        if (this.state.currentAnswers) {
-          this.state.currentAnswers = this.state.currentAnswers.filter(answer => String(answer.rowIndex) !== String(deletedRowIndex)
-          );
-        }
-        if (this.state.allAnswers) {
-          this.state.allAnswers = this.state.allAnswers.filter(answer => String(answer.rowIndex) !== String(deletedRowIndex)
-          );
-        }
-
-        const cardToRemove = document.querySelector(`[data-row-index="${deletedRowIndex}"]`);
-        if (cardToRemove) {
-          cardToRemove.style.transition = 'all 0.3s ease-out';
-          cardToRemove.style.transform = 'scale(0.8)';
-          cardToRemove.style.opacity = '0';
-
-          setTimeout(() => {
-            cardToRemove.remove();
-            this.updateAnswerCount();
-
-            if (currentAdminState) {
-              this.state.showAdminFeatures = true;
-              this.updateAdminButtonUI();
-            }
-          }, 300);
-        } else {
-          this.updateAnswerCount();
-
-          if (currentAdminState) {
-            this.state.showAdminFeatures = true;
-            this.updateAdminButtonUI();
-          }
-        }
-
-        // 必ずサーバから読み直す (カードの除去は先に済ませて体感を保つ)。
-        //   Why: 行を消すと下の回答は行番号が 1 つ繰り上がるが、手元の rowIndex は古いまま。
-        //   そのまま 2 個目を消すとサーバの照合 (timestamp) が別の回答を指すと判定して止まる
-        //   「2 個目でエラー」になっていた。行番号はシートから取り直すのが唯一の正解で、
-        //   手元で 1 ずつ詰めるのは リアクション / ハイライト / 分布の各所に散った rowIndex を
-        //   全部追う必要があり、取り漏れがまた同じ症状を生む。
-        const finalCount = this.state.currentAnswers?.length || 0;
-        const isDataConsistent = (initialCount - finalCount) === 1;
-        setTimeout(() => {
-          this.loadSheetData({ preserveAdminMode: true, bypassCache: true, showLoading: !isDataConsistent });
-        }, isDataConsistent ? 350 : 500);
-
-      } catch (error) {
-        console.error('削除後更新エラー:', error);
-        if (window.notifications) {
-          window.notifications.warning('削除後の更新でエラーが発生しました。画面を更新します。', 3000);
-        }
-        setTimeout(() => {
-          const preserveAdminMode = this.state.showAdminFeatures;
-          this.loadSheetData({ preserveAdminMode, bypassCache: true });
-        }, 500);
-      }
-    }
-
-    async toggleAdminMode() {
-      if (this.elements.adminToggleBtn) {
-        this.elements.adminToggleBtn.disabled = true;
-      }
-
-      try {
-        const enable = !this.state.showAdminFeatures;
-
-        if (enable) {
-          if (!this.state.isEditor || !window.hasAdminCapability) {
-            return;
-          }
-
-          const confirmed = await this.showAdminModeConfirmation();
-          if (!confirmed) {
-            return; // ユーザーがキャンセルした場合
-          }
-
-          if (!this.adminModeVerified) {
-            try {
-              const authResult = await this.runGas('checkUserAuthentication');
-              const ok = authResult && authResult.isAdministrator;
-              if (!ok) {
-              }
-              this.adminModeVerified = true;
-            } catch (e) {
-              console.warn('権限確認API呼び出しに失敗しました', e);
-            }
-          }
-        }
-
-        window.showAdminFeatures = enable;
-
-        // body.admin-mode を toggle して `.admin-mode-only` 要素を CSS で出し入れ。
-        //   destructive action (公開を終了) は通常表示から外し、 → 確認 → 管理モード ON
-        //   の二段階で開く (電子黒板で生徒視線に destructive ボタンを入れないため)。
-        document.body.classList.toggle('admin-mode', enable);
-
-        if (enable) {
-          window.showCounts = true;
-          window.displayMode = 'named';
-        } else {
-          const displaySettings = window.UNIFIED_CONFIG?.displaySettings || {};
-
-          window.showCounts = displaySettings.showReactions || false;
-          window.displayMode = displaySettings.showNames ? 'named': 'anonymous';
-        }
-
-        window.isStudentMode = !enable;
-
-        this.updateConfigFromGlobals();
-
-        this.cache.clear();
-
-        this.elements.answersContainer.innerHTML = '';
-
-        this.updateSortOptions();
-        this.updateAdminButtonUI();
-        this.updateEndPublicationButtonUI();
-        this.loadSheetData({ bypassCache: true }).then(() => {
-          this.updateLastSeenTimestamp();
-
-        });
-      } finally {
-        if (this.elements.adminToggleBtn) {
-          this.elements.adminToggleBtn.disabled = false;
-        }
-      }
-    }
-
-    /**
-     * 管理モード移行確認モーダル
-     */
-    /**
-     * 管理モードへの切替確認。
-     * canonical API (modals.confirm) に委譲する。旧実装は同等のモーダルを
-     * 手書きしていたが、Escape 処理・フォーカス・配色を二重管理する理由がない。
-     */
-    async showAdminModeConfirmation() {
-      return window.modals.confirm(
-        '管理モードでは、生徒の名前とリアクション数が表示されます。\n' +
-        '画面共有や投影をしているときは注意してください。',
-        { title: '管理モードに切り替えますか？', okLabel: '管理モードに切り替え' }
-      );
-    }
-
-    async endPublication() {
-      // canonical API: native confirm() ではなく modals.confirm (CLAUDE.md)。 破壊的操作なので danger。
-      const ok = (window.modals && typeof window.modals.confirm === 'function')
-        ? await window.modals.confirm('公開を終了しますか？生徒は回答ボードにアクセスできなくなります。',
-            { title: '公開を終了', variant: 'danger', okLabel: '公開を終了する' })
-        : confirm('公開を終了しますか？生徒は回答ボードにアクセスできなくなります。');
-      if (!ok) {
-        return;
-      }
-
-      const endPublicationBtn = this.elements.endPublicationBtn;
-      let originalButtonContent = '';
-      if (endPublicationBtn) {
-        originalButtonContent = endPublicationBtn.innerHTML;
-        endPublicationBtn.disabled = true;
-        endPublicationBtn.innerHTML = `
-        <svg class="w-3 h-3 animate-spin inline-block mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
-        </svg> 公開を終了中...
-      `;
-      }
-
-      runServer('unpublishBoard', this.state.userId).then((result) => {
-        if (result && result.success) {
-          this.clearCache({ includeReactions: true, includeLocalStorage: true });
-          // GAS iFrameではコールバック内でwindow.openが動作しないため、
-          // ユーザーがクリックするリダイレクトモーダルを表示
-          this.showRedirectModal('公開を終了しました', '非公開ページへ移動します。', result.redirectUrl);
-          return;
-        }
-        console.error('公開を終了できませんでした:', result);
-        if (window.notifications) {
-          window.notifications.error((result && result.message) || '公開を終了できませんでした', 7000);
-        }
-        if (endPublicationBtn && originalButtonContent) {
-          endPublicationBtn.disabled = false;
-          endPublicationBtn.innerHTML = originalButtonContent; // lint-disable-line no-inner-html-assignment-with-variable -- 自身の readback の復元
-        }
-      }).catch((error) => {
-        console.error('公開を終了できませんでした:', error);
-        let errorMsg = '公開を終了できませんでした';
-        if (error && error.message) errorMsg += ': ' + error.message;
-        else if (typeof error === 'string') errorMsg += ': ' + error;
-        if (window.notifications) window.notifications.error(errorMsg, 7000);
-        else alert(errorMsg);
-        if (endPublicationBtn && originalButtonContent) {
-          endPublicationBtn.disabled = false;
-          endPublicationBtn.innerHTML = originalButtonContent; // lint-disable-line no-inner-html-assignment-with-variable -- 自身の readback の復元
-        }
-      });
-    }
-
-    /**
      * リダイレクト用モーダルを表示（GAS iFrame対応）
      * ユーザーがボタンをクリックすることで、ユーザーアクティベーション付きでリダイレクトできる
      */
@@ -6395,14 +6005,9 @@
       }
     }
     updateConfigFromGlobals() {
-      this.state.isStudentMode = window.isStudentMode;
       this.state.showCounts = window.showCounts;
       this.state.displayMode = window.displayMode;
-      this.state.showAdminFeatures = window.showAdminFeatures;
       this.state.showScoreSort = window.showCounts;
-      // 管理モード ON 時のみ表示する要素 (.admin-mode-only) を CSS でゲートするため、
-      //   toggleAdminMode 以外の経路でも body.admin-mode を必ず同期させる。
-      document.body.classList.toggle('admin-mode', !!this.state.showAdminFeatures);
     }
 
     /**
@@ -6794,13 +6399,6 @@
     /**
      *  API応答からdisplaySettingsを動的更新
      *
-     * Why: 管理モード OFF パス等が
-     *   `UNIFIED_CONFIG.displaySettings` を「現在の設定」として参照する。
-     *   admin mode ON 中も含めて毎回 server 値で同期しておかないと、bootstrap 時の値が
-     *   stale なまま残り、フェーズ切替後の管理モード OFF で「最初のフェーズの設定」に
-     *   戻ってしまう。表示用 globals (showCounts / displayMode) は admin mode 中は
-     *   forced 値で固定するため、return ガードはその更新だけに適用。
-     *
      * @param {Object} newDisplaySettings - 新しい表示設定 (server 由来)
      */
     updateDisplaySettingsFromAPI(newDisplaySettings) {
@@ -6808,21 +6406,14 @@
         return;
       }
 
-      // UNIFIED_CONFIG は admin mode 中でも常に最新の設定で同期する。
       const oldReactionMode = this.__reactionMode();
       if (window.UNIFIED_CONFIG) {
         window.UNIFIED_CONFIG.displaySettings = newDisplaySettings;
       }
-      // リアクションの見せ方の切替は admin mode でも描き直す (ボタン・色が残らないように)。
       if (oldReactionMode !== this.__reactionMode()) {
         this.updateSortOptions();
         this.clearCache();
         this.renderWithCurrentData();
-      }
-
-      if (window.showAdminFeatures) {
-        // admin mode 中は表示用 globals は強制値で固定（toggleAdminMode が制御）。
-        return;
       }
 
       const oldShowCounts = window.showCounts;

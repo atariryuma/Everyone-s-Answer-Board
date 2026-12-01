@@ -737,7 +737,11 @@ function toggleAnswerHidden_(targetUserId, rowIndex, expect) {
     })
   });
   // 児童の読み込みが直前の結果 (押す前の行) を返す間も外せるよう、押した回答を短い間だけ覚える。
-  const email = expect && expect.rowIdentity && expect.rowIdentity.value;
+  //   鍵は児童のメール。行を列とメールで照合したとき (授業) はその値、時刻で照合したとき
+  //   (フォームのボードの回答一覧) は noteEmail を使う。
+  const identity = expect && expect.rowIdentity;
+  const email = (expect && expect.noteEmail)
+    || (identity && typeof identity.column === 'number' ? identity.value : '');
   const sheetName = expect && expect.expectedSheetName;
   if (res && res.success && email && sheetName && typeof noteRecentlyHidden_ === 'function') {
     noteRecentlyHidden_(targetUserId, sheetName, email, res.hidden === true);

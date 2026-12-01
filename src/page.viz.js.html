@@ -352,8 +352,6 @@
     };
 
     // displayMode 連動: displaySettings.showNames=false → state.displayMode='anonymous'
-    //   のとき、popup 内でも名前を出さない。教師 view (isOwnBoard/isAdmin) でも管理モード OFF
-    //   なら同様に匿名扱い (showAnswerModal / renderBoardCards と整合)。
     const isNamed = (app.state && app.state.displayMode === 'named');
 
     // 各行のリアクションボタンを「カードと完全に同じ生成器」で作る (色 / SVG / showCounts / aria)。
@@ -542,10 +540,6 @@
   function showTooltip(event, item, app, sameCoordCount) {
     const tip = ensureTooltip();
     // Why: カード実装 (page.js createNameDisplay) と同じ振舞いに揃える。
-    //   サーバは isOwnBoard=true なら name を含めて送るが、教師端末でも「管理モード OFF」のときは
-    //   生徒と同じ匿名表示にする（state.displayMode を参照）。displayMode='named' になるのは
-    //   showAdminFeatures=true (管理モード切替) もしくは displaySettings.showNames=true のとき。
-    //
     //   discriminator: emailHash の有無で「児童レコード」か「カテゴリラベル(pie slice 等)」を判定。
     //     - 児童レコード: displayMode に従う（匿名 or 実名）
     //     - カテゴリラベル: 常に label をそのまま表示（匿名化しない）

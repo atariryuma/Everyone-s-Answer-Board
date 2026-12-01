@@ -6036,6 +6036,187 @@
       });
     })();
 
+    // ---------- 回答の一覧 (フォームのボード。ボード設定タブ) ----------
+    //   ボードの管理モード (歯車) を移したもの。名前とリアクションの数を見て、「ほかの児童に見せない」と
+    //   削除をする。作りは授業の「いまの回答」の目のボタン・ごみ箱と同じ (ごみ箱は見せないにした回答だけ)。
+    //   読むのは一覧を開いていて、タブが見えている間だけ (閉じている間はサーバを呼ばない)。
+    const BOARD_ANSWERS_POLL_MS = 20000;
+    const boardAnswers = { data: null, timer: null, loading: false, again: false, pendingHide: new Set(), pendingDel: new Set() };
+    const BOARD_REACTION_LABELS = [['LIKE', 'いいね！'], ['UNDERSTAND', 'なるほど！'], ['CURIOUS', 'もっと知りたい！']];
+
+    function boardAnswersOpen() {
+      const box = document.getElementById('board-answers');
+      const tab = document.getElementById('tab-board');
+      return Boolean(box && box.open && tab && !tab.hidden && !document.hidden);
+    }
+
+    function boardAnswersSetStatus(text) {
+      const el = document.getElementById('board-answers-status');
+      if (el) el.textContent = text || '';
+    }
+
+    function boardAnswerCard(r, esc) {
+      const can = Number.isInteger(r.rowIndex) && r.rowIndex >= 2 && Boolean(r.timestamp);
+      const hideBusy = boardAnswers.pendingHide.has(r.rowIndex);
+      const delBusy = boardAnswers.pendingDel.has(r.rowIndex);
+      const hidden = Boolean(r.hidden);
+      const counts = BOARD_REACTION_LABELS.map(([key, label]) =>
+        '<span>' + esc(label) + ' ' + (Number(r.reactions && r.reactions[key]) || 0) + '</span>').join('');
+      const hideBtn = '<button type="button" class="icon-btn live-hide-btn' + (hideBusy ? ' is-busy' : '') + '"' +
+        ' data-board-hide="' + (can ? r.rowIndex : '') + '" aria-pressed="' + hidden + '"' +
+        ' aria-label="' + (hidden ? 'ほかの児童にも見せる' : 'ほかの児童に見せない') + '"' +
+        ' title="' + (hidden ? 'ほかの児童にも見せる（いまは見せていません）' : 'ほかの児童に見せない') + '"' +
+        (can && !hideBusy ? '' : ' disabled') + '>' +
+        '<svg class="icon" aria-hidden="true"><use href="#i-eye' + (hidden ? '-off' : '') + '"></use></svg></button>';
+      // ごみ箱は「見せない」にした回答にだけ出す (隠す → 消す の 2 段階。削除は戻せない)。
+      const delBtn = hidden
+        ? '<button type="button" class="icon-btn live-del-btn' + (delBusy ? ' is-busy' : '') + '"' +
+          ' data-board-del="' + (can ? r.rowIndex : '') + '" aria-label="この回答を削除" title="この回答を削除"' +
+          (can && !delBusy ? '' : ' disabled') + '>' +
+          '<svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg></button>'
+        : '';
+      const text = [r.answer, r.reason].map((s) => String(s || '').trim()).filter(Boolean).join('\n');
+      return '<article class="live-answer' + (hidden ? ' is-hidden-answer' : '') + (r.highlight ? ' is-highlighted' : '') + '">' +
+        '<div class="live-answer-head">' +
+          '<div class="live-card-who">' +
+            '<span class="live-name">' + esc(r.name || r.email || '（名前なし）') + '</span>' +
+            (r.class ? '<span class="live-class">' + esc(r.class) + '</span>' : '') +
+            (hidden ? '<span class="live-hidden-badge">ほかの児童には見せていません</span>' : '') +
+          '</div>' +
+          hideBtn + delBtn +
+        '</div>' +
+        '<div class="board-answer-counts">' + counts + '</div>' +
+        (text ? '<p class="live-reason is-expanded">' + esc(text) + '</p>' : '') +
+      '</article>';
+    }
+
+    function boardAnswersRender() {
+      const list = document.getElementById('board-answers-list');
+      if (!list) return;
+      const d = boardAnswers.data;
+      if (!d) return;
+      const esc = (s) => window.sharedUtilities.security.escapeHtml(String(s == null ? '' : s));
+      const rows = Array.isArray(d.rows) ? d.rows : [];
+      if (!d.connected) {
+        boardAnswersSetStatus('フォームがまだつながっていません。');
+        list.innerHTML = '';
+        return;
+      }
+      const hiddenCount = rows.filter((r) => r.hidden).length;
+      boardAnswersSetStatus(rows.length + ' 件' + (hiddenCount ? '（うち見せていない ' + hiddenCount + ' 件）' : ''));
+      list.innerHTML = rows.map((r) => boardAnswerCard(r, esc)).join('');   // lint-disable-line no-inner-html-assignment-with-variable -- 中身は esc を通した文字列だけ
+    }
+
+    function boardAnswersFetch() {
+      if (!userId || !boardAnswersOpen()) return;
+      // 読んでいる途中に頼まれた読み直し (押した直後など) は捨てず、終わってからもう 1 回読む。
+      if (boardAnswers.loading) { boardAnswers.again = true; return; }
+      boardAnswers.loading = true;
+      if (!boardAnswers.data) boardAnswersSetStatus('読み込み中...');
+      gasRun('board.answers', { userId }).then((res) => {
+        if (!res || !res.success) throw new Error(window.serverMessage(res, '回答の一覧を読めませんでした'));
+        boardAnswers.data = res.data || { connected: false, rows: [] };
+        boardAnswersRender();
+      }).catch((err) => {
+        boardAnswersSetStatus((err && err.message) || '回答の一覧を読めませんでした');
+      }).finally(() => {
+        boardAnswers.loading = false;
+        if (boardAnswers.again) { boardAnswers.again = false; boardAnswersFetch(); }
+      });
+    }
+
+    function boardAnswersSchedule() {
+      if (boardAnswers.timer) { clearInterval(boardAnswers.timer); boardAnswers.timer = null; }
+      if (!boardAnswersOpen()) return;
+      boardAnswersFetch();
+      boardAnswers.timer = setInterval(() => {
+        if (boardAnswersOpen()) boardAnswersFetch();
+        else { clearInterval(boardAnswers.timer); boardAnswers.timer = null; }
+      }, BOARD_ANSWERS_POLL_MS);
+    }
+
+    function boardAnswerRow(rowIndex) {
+      const rows = (boardAnswers.data && boardAnswers.data.rows) || [];
+      return rows.find((r) => r.rowIndex === rowIndex) || null;
+    }
+
+    // 「ほかの児童に見せない」を切り替える。確認は出さない (押し直せば戻せる)。楽観更新はしない。
+    function boardAnswerToggleHidden(btn) {
+      const rowIndex = Number(btn.dataset.boardHide);
+      const row = boardAnswerRow(rowIndex);
+      if (!row || boardAnswers.pendingHide.has(rowIndex)) return;
+      boardAnswers.pendingHide.add(rowIndex);
+      boardAnswersRender();
+      gasRun('board.toggleHidden', {
+        userId, rowIndex, spreadsheetId: boardAnswers.data.spreadsheetId, sheetName: boardAnswers.data.sheetName,
+        // 行ロックの中で「その行がこの時刻の回答か」を照合してもらう (行番号がずれていたら書かない)。
+        expectedTimestamp: String(row.timestamp || ''),
+        expectedEmail: String(row.email || '')
+      }).then((res) => {
+        if (!res || !res.success) throw new Error(window.serverMessage(res, '切り替えられませんでした'));
+        // 返ってきた状態をすぐ一覧に入れる (読み直しを待つ間に、古い状態のボタンをもう一度押させない)。
+        row.hidden = res.hidden === true;
+        window.notifications.success(res.hidden
+          ? 'ほかの児童に見えないようにしました。ボードからも数秒で消えます（本人の画面には残ります）'
+          : 'ほかの児童にも見えるように戻しました', { duration: 3500 });
+      }).catch((err) => {
+        window.notifications.error(((err && err.message) || '切り替えられませんでした').replace(/^(SHEET|ROW)_CHANGED:\s*/, ''));
+      }).finally(() => {
+        boardAnswers.pendingHide.delete(rowIndex);
+        boardAnswersRender();
+        boardAnswersFetch();
+      });
+    }
+
+    // 回答を 1 つ削除する。確認 → サーバ (シートと時刻を照合してから消す) → 一覧を読み直す。
+    function boardAnswerDelete(btn) {
+      const rowIndex = Number(btn.dataset.boardDel);
+      const row = boardAnswerRow(rowIndex);
+      if (!row || boardAnswers.pendingDel.has(rowIndex)) return;
+      const { spreadsheetId, sheetName } = boardAnswers.data;
+      window.modals.confirm(
+        '「' + (row.name || row.email || '名前なし') + '」の回答を削除します。ボードからも消え、元に戻せません。',
+        { title: '回答を削除', variant: 'danger', okLabel: '削除する' }
+      ).then((ok) => {
+        if (!ok) return;
+        boardAnswers.pendingDel.add(rowIndex);
+        boardAnswersRender();
+        gasRun('board.deleteAnswer', {
+          userId, rowIndex, spreadsheetId, sheetName,
+          expectedTimestamp: String(row.timestamp || '')
+        }).then((res) => {
+          if (!res || !res.success) throw new Error(window.serverMessage(res, '回答を削除できませんでした'));
+          window.notifications.success('回答を削除しました。ボードからも数秒で消えます', { duration: 2500 });
+        }).catch((err) => {
+          window.notifications.error(((err && err.message) || '回答を削除できませんでした').replace(/^(SHEET|ROW)_CHANGED:\s*/, ''));
+        }).finally(() => {
+          boardAnswers.pendingDel.delete(rowIndex);
+          // 成功でも失敗でも読み直す (行番号がずれるので、古い一覧のまま次を押させない)。
+          boardAnswersRender();
+          boardAnswersFetch();
+        });
+      });
+    }
+
+    (function initBoardAnswers() {
+      const box = document.getElementById('board-answers');
+      if (!box) return;
+      box.addEventListener('toggle', boardAnswersSchedule);
+      box.addEventListener('click', (event) => {
+        const hideBtn = event.target.closest('[data-board-hide]');
+        if (hideBtn && !hideBtn.disabled) { boardAnswerToggleHidden(hideBtn); return; }
+        const delBtn = event.target.closest('[data-board-del]');
+        if (delBtn && !delBtn.disabled) boardAnswerDelete(delBtn);
+      });
+      // タブを切り替えた・画面に戻ってきたときに、読み始める / 止める。
+      document.addEventListener('visibilitychange', boardAnswersSchedule);
+      const tabBtn = document.getElementById('tab-btn-board');
+      if (tabBtn) tabBtn.addEventListener('click', () => setTimeout(boardAnswersSchedule, 0));
+      document.querySelectorAll('[data-tab]').forEach((b) => {
+        if (b !== tabBtn) b.addEventListener('click', () => setTimeout(boardAnswersSchedule, 0));
+      });
+    })();
+
     function lessonAdvance(direction, targetIndex, sourceBtn) {
       if (!currentLessonId) return;
       // 切替の起点はフェーズカード (押した card を busy にして連打を止める)。

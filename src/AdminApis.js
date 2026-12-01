@@ -4,7 +4,7 @@
  *   global 宣言を参照。
  */
 
-/* global TEMPLATE_BOARD_MODES, getCurrentEmail, isAdministrator, findUserById_, findUserByEmail_, findPublishedBoardOwner_, getAllUsers_, updateUser_, getUserConfig, saveUserConfig_, getColumnAnalysis, getPublishedSheetData, getPublishedSheetDataForProfile_, createTemplateForm, customizeForm_, setFormAllowResubmit, uploadLessonImage, processFormUrlInput, getForms, isValidFormUrl, bumpBoardDataVersion_, createAdminRequiredError, createAuthError, createUserNotFoundError, createErrorResponse, createSuccessResponse, createExceptionResponse, requireAdmin, getConfigOrDefault, isPlainObject, createLessonDraft, updateLessonDraft, startLesson, advanceLessonPhase, getActiveLessonNav, endLesson, reopenLesson, reorderLessonPhases, listLessons, getLessonForReview, getLessonReviewGrid, closeLessonForms, deleteLesson, getKnownClassesForUser, duplicateLesson, listLessonTemplates, recaptureLessonArchive, __backfillArchiveReactions_, __projectBoardRowForExport_, __maybeAutoArchiveLesson_, isBoardCollaborator_, logError_, safeJsonParse_, sameEmail_, migrateImportLesson_, migrateImportConfig_, migrateImportLessonAnswers_, purgeLessonData_ */
+/* global TEMPLATE_BOARD_MODES, getCurrentEmail, isAdministrator, findUserById_, findUserByEmail_, findPublishedBoardOwner_, getAllUsers_, updateUser_, getUserConfig, saveUserConfig_, getColumnAnalysis, getPublishedSheetData, getPublishedSheetDataForProfile_, createTemplateForm, customizeForm_, setFormAllowResubmit, uploadLessonImage, processFormUrlInput, getForms, isValidFormUrl, bumpBoardDataVersion_, createAdminRequiredError, createAuthError, createUserNotFoundError, createErrorResponse, createSuccessResponse, createExceptionResponse, requireAdmin, getConfigOrDefault, isPlainObject, createLessonDraft, updateLessonDraft, startLesson, advanceLessonPhase, getActiveLessonNav, endLesson, reopenLesson, reorderLessonPhases, listLessons, getLessonForReview, getLessonReviewGrid, closeLessonForms, deleteLesson, getKnownClassesForUser, duplicateLesson, listLessonTemplates, recaptureLessonArchive, __backfillArchiveReactions_, __projectBoardRowForExport_, __maybeAutoArchiveLesson_, isBoardCollaborator_, logError_, safeJsonParse_, sameEmail_, migrateImportLesson_, migrateImportConfig_, migrateImportLessonAnswers_, purgeLessonData_, getUserSheetData_, deleteAnswerRow, toggleAnswerHidden_ */
 
 
 // Admin API経由での読み書きから保護する Script Properties キー。
@@ -477,6 +477,8 @@ const __FRONTEND_USER_DISPATCH_OPS = Object.freeze(new Set([
   'lesson.list', 'lesson.create', 'lesson.delete', 'lesson.duplicate',
   'lesson.templates', 'lesson.review', 'lesson.liveAnswers', 'lesson.toggleHighlight',
   'lesson.deleteAnswer', 'lesson.toggleHidden',
+  // フォームのボードの回答一覧 (管理パネル)。中で所有者 / 管理者を確かめる。
+  'board.answers', 'board.toggleHidden', 'board.deleteAnswer',
   'lesson.closeForms', 'lesson.updateDraft',
   'lesson.start', 'lesson.advance', 'lesson.end', 'lesson.knownClasses',
   // reopenLesson は内部で所有者 / 管理者を検証する。allowlist に無いと教師の「再開する」が
@@ -1207,6 +1209,28 @@ function dispatchAdminOperation(operation, params) {
       return deleteLessonAnswer_(params.userId, params.lessonId, rowIndex, params.sheetName,
         String(params.expectedTimestamp).slice(0, 64), String(params.expectedEmail).slice(0, 254));
     }
+    case 'board.answers': {
+      { const e = reqStr('userId'); if (e) return e; }
+      return getBoardAnswersForPanel_(params.userId);
+    }
+    case 'board.toggleHidden':
+    case 'board.deleteAnswer': {
+      { const e = reqStr('userId'); if (e) return e; }
+      { const e = reqStr('spreadsheetId'); if (e) return e; }
+      { const e = reqStr('sheetName'); if (e) return e; }
+      // 行の時刻の照合は必須 (行がずれたまま別の回答を隠す・消すのを防ぐ)。
+      { const e = reqStr('expectedTimestamp'); if (e) return e; }
+      const rowIndex = Number(params.rowIndex);
+      if (!Number.isInteger(rowIndex) || rowIndex < 2) {
+        return createErrorResponse('rowIndex が不正です', null, { error: 'INVALID_ROW_INDEX' });
+      }
+      const expectedEmail = typeof params.expectedEmail === 'string' ? params.expectedEmail.slice(0, 254) : '';
+      const target = [params.userId, rowIndex, String(params.spreadsheetId).slice(0, 200), String(params.sheetName).slice(0, 200),
+        String(params.expectedTimestamp).slice(0, 64)];
+      return op === 'board.toggleHidden'
+        ? toggleBoardAnswerHidden_(...target, expectedEmail)
+        : deleteBoardAnswer_(...target);
+    }
     case 'lesson.delete': {
       { const e = reqStr('userId'); if (e) return e; }
       { const e = reqStr('lessonId'); if (e) return e; }
@@ -1277,6 +1301,112 @@ function dispatchAdminOperation(operation, params) {
         if (dev) return dev;
       }
       return createErrorResponse(`Unknown operation: ${op}`, null, { error: 'UNKNOWN_OPERATION' });
+  }
+}
+
+// ----- 回答の一覧 (フォームのボード。管理パネルのボード設定タブ) -----
+//   ボードの管理モード (歯車) を管理パネルへ移したもの (2026-11-17 のオーナーの決定)。
+//   名前とリアクションの数はボード (電子黒板に映る) に出さず、ここで先生だけが見る。
+//   使えるのはボードの所有者と管理者だけ (削除の deleteAnswerRow と同じ線引き)。
+
+// 所有者か管理者か。違えば { error }、よければ { user, config }。
+function __boardPanelAccess_(userId) {
+  const email = getCurrentEmail();
+  const user = findUserById_(userId, { requestingUser: email });
+  // 持ち主・管理者でない人には findUserById_ が null を返す (厳格な ACL)。どちらも同じ拒否にする。
+  if (!user) return { error: createErrorResponse('この操作はボードの持ち主だけができます', null, { error: 'FORBIDDEN' }) };
+  if (!sameEmail_(user.userEmail, email) && !isAdministrator(email)) {
+    return { error: createErrorResponse('この操作はボードの持ち主だけができます', null, { error: 'FORBIDDEN' }) };
+  }
+  const cfg = getUserConfig(userId);
+  // 設定を読めないときは「つながっていない」と区別して失敗にする (再接続が要るように見せない)。
+  if (!cfg || !cfg.success) return { error: createErrorResponse('ボードの設定を読めませんでした。少し待ってからもう一度開いてください') };
+  return { user, config: cfg.config || {} };
+}
+
+// 一覧が見ていたシートが、いまボードの読むシートか。違えば (授業が始まった・別のフォームにつないだ) 書かない。
+//   スプレッドシートも比べる (別のフォームの回答シートもタブ名は「フォームの回答 1」になりやすい)。
+function __boardSheetChanged_(config, spreadsheetId, sheetName) {
+  return String(spreadsheetId || '') !== String((config && config.spreadsheetId) || '')
+    || String(sheetName || '') !== String((config && config.sheetName) || '');
+}
+function __boardSheetChangedResponse_() {
+  return createErrorResponse('SHEET_CHANGED: ボードのシートが切り替わりました。一覧を読み込み直します', null, { error: 'SHEET_CHANGED' });
+}
+
+/**
+ * 管理パネルの回答一覧。ボードのいまのシートの回答を、名前・リアクションの数・見せないの印つきで返す。
+ * 「見せない」にした回答も返す (先生が戻せるように)。cache は使わない (押した直後の状態を見せる)。
+ * @returns {Object} { success, data: { connected, sheetName, rows: [{ rowIndex, timestamp, name, email, class, answer, reason, highlight, hidden, reactions: { LIKE, UNDERSTAND, CURIOUS } }] } }
+ */
+function getBoardAnswersForPanel_(userId) {
+  try {
+    const access = __boardPanelAccess_(userId);
+    if (access.error) return access.error;
+    const { user, config } = access;
+    if (!config.spreadsheetId || !config.sheetName) {
+      return createSuccessResponse('', { connected: false, spreadsheetId: '', sheetName: '', rows: [] });
+    }
+    const options = { sortBy: 'newest', includeTimestamp: true, adminMode: true, requestingUser: getCurrentEmail() };
+    const res = getUserSheetData_(userId, options, user, config);
+    if (!res || !res.success) return createErrorResponse((res && res.message) || '回答を読めませんでした');
+    const countOf = (r, key) => Number(r && r.reactions && r.reactions[key] && r.reactions[key].count) || 0;
+    const rows = (Array.isArray(res.data) ? res.data : []).map((r) => ({
+      rowIndex: r.rowIndex,
+      timestamp: (Object.prototype.toString.call(r.timestamp) === '[object Date]' && !isNaN(r.timestamp.getTime())) ? r.timestamp.toISOString() : String(r.timestamp || ''),
+      name: r.name || '',
+      email: r.email || '',
+      class: r.class || '',
+      answer: r.answer == null ? '' : String(r.answer),
+      reason: r.reason == null ? '' : String(r.reason),
+      highlight: Boolean(r.highlight),
+      hidden: Boolean(r.hidden),
+      reactions: { LIKE: countOf(r, 'LIKE'), UNDERSTAND: countOf(r, 'UNDERSTAND'), CURIOUS: countOf(r, 'CURIOUS') }
+    }));
+    return createSuccessResponse('', { connected: true, spreadsheetId: config.spreadsheetId, sheetName: config.sheetName, rows });
+  } catch (error) {
+    logError_('getBoardAnswersForPanel_', error);
+    return createExceptionResponse(error);
+  }
+}
+
+/**
+ * 回答を「ほかの児童に見せない」にする / 戻す (授業の toggleLessonHidden_ のフォームのボード版)。
+ * 行の照合は時刻で行う (フォームの回答はメールを集めないことがある)。
+ */
+function toggleBoardAnswerHidden_(userId, rowIndex, spreadsheetId, sheetName, expectedTimestamp, expectedEmail) {
+  try {
+    const access = __boardPanelAccess_(userId);
+    if (access.error) return access.error;
+    const { config } = access;
+    if (__boardSheetChanged_(config, spreadsheetId, sheetName)) return __boardSheetChangedResponse_();
+    return toggleAnswerHidden_(userId, rowIndex, {
+      expectedSpreadsheetId: config.spreadsheetId,
+      expectedSheetName: config.sheetName,
+      rowIdentity: { field: 'timestamp', value: expectedTimestamp },
+      // 押した直後の覚え (noteRecentlyHidden_) はメールを鍵にする。メールの無い回答は覚えない。
+      noteEmail: expectedEmail || ''
+    });
+  } catch (error) {
+    logError_('toggleBoardAnswerHidden_', error);
+    return createExceptionResponse(error);
+  }
+}
+
+/**
+ * 回答を 1 つ削除する (授業の deleteLessonAnswer_ のフォームのボード版)。
+ * 削除そのものはボードと同じ deleteAnswerRow (行ロック・時刻の照合・cache の無効化) に委ねる。
+ */
+function deleteBoardAnswer_(userId, rowIndex, spreadsheetId, sheetName, expectedTimestamp) {
+  try {
+    const access = __boardPanelAccess_(userId);
+    if (access.error) return access.error;
+    if (__boardSheetChanged_(access.config, spreadsheetId, sheetName)) return __boardSheetChangedResponse_();
+    // 照合は時刻 (行ロックの中で deleteAnswerRow がする)。ボードの削除と同じ。
+    return deleteAnswerRow(userId, rowIndex, expectedTimestamp);
+  } catch (error) {
+    logError_('deleteBoardAnswer_', error);
+    return createExceptionResponse(error);
   }
 }
 

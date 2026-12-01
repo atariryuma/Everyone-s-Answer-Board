@@ -676,16 +676,11 @@ test('populateClassFilter: 選択肢は「これまでに見えた学級」か�
 
 // =====================================================================
 // updateDisplaySettingsFromAPI: profile 切替時の UNIFIED_CONFIG 同期
-// Why: 管理モード ON/OFF が profile 跨ぎで正しく動くため、admin mode 中でも
-//   UNIFIED_CONFIG.displaySettings は常に最新値で同期される必要がある。
-//   旧コードは admin mode 中に早期 return して UNIFIED_CONFIG が bootstrap 時の値で
-//   stale → 管理モード OFF にしたとき初期 profile の設定に戻ってしまうバグだった。
 // =====================================================================
 
-test('updateDisplaySettingsFromAPI: 通常モード時は globals + UNIFIED_CONFIG を両方更新', () => {
+test('updateDisplaySettingsFromAPI: globals + UNIFIED_CONFIG を両方更新', () => {
   const { instance, ctx } = makeInstance();
   ctx.window.UNIFIED_CONFIG = { displaySettings: { showNames: false, showReactions: false } };
-  ctx.window.showAdminFeatures = false;
   ctx.window.showCounts = false;
   ctx.window.displayMode = 'anonymous';
   instance.state = { showCounts: false, displayMode: 'anonymous' };
@@ -700,26 +695,28 @@ test('updateDisplaySettingsFromAPI: 通常モード時は globals + UNIFIED_CONF
   assert.equal(ctx.window.displayMode, 'named');
 });
 
-test('updateDisplaySettingsFromAPI: admin mode 中も UNIFIED_CONFIG は同期するが globals は触らない', () => {
-  // Regression: admin mode 中に profile 切替 → updateDisplaySettingsFromAPI 早期 return →
-  //   UNIFIED_CONFIG stale → admin OFF で初期値に戻る、というバグの修正テスト。
+test('先生のボードも通常の引数で取得し、名前とリアクション数の非表示設定に従う', async () => {
   const { instance, ctx } = makeInstance();
-  ctx.window.UNIFIED_CONFIG = { displaySettings: { showNames: false, showReactions: false } };
-  ctx.window.showAdminFeatures = true;        // admin mode 中
-  ctx.window.showCounts = true;               // admin forced
-  ctx.window.displayMode = 'named';           // admin forced
-  instance.state = { showCounts: true, displayMode: 'named' };
+  ctx.window.UNIFIED_CONFIG = { isAdminUser: true, displaySettings: { showNames: true, showReactions: true } };
+  ctx.window.showCounts = true;
+  ctx.window.displayMode = 'named';
+  instance.state = { isEditor: true, showCounts: true, displayMode: 'named' };
   instance.clearCache = () => {};
   instance.renderWithCurrentData = () => {};
 
-  instance.updateDisplaySettingsFromAPI({ showNames: true, showReactions: true });
-
-  // UNIFIED_CONFIG は最新値に同期される (将来 admin OFF にしたとき参照されるため)
-  assert.equal(ctx.window.UNIFIED_CONFIG.displaySettings.showNames, true);
-  assert.equal(ctx.window.UNIFIED_CONFIG.displaySettings.showReactions, true);
-  // 表示用 globals は admin forced 値のまま (触らない)
-  assert.equal(ctx.window.showCounts, true);
-  assert.equal(ctx.window.displayMode, 'named');
+  const calls = [];
+  instance.runGas = async (...args) => {
+    calls.push(args);
+    return { success: true, data: [], displaySettings: { showNames: false, showReactions: false } };
+  };
+  for (const userId of [null, 'u1']) {
+    await instance.getUserData({ userId, classFilter: null, sortOrder: 'newest' });
+    assert.deepEqual(calls.pop(), ['getPublishedSheetData', null, 'newest', false, userId]);
+  }
+  assert.equal(ctx.window.showCounts, false);
+  assert.equal(instance.state.showCounts, false);
+  assert.equal(ctx.window.displayMode, 'anonymous');
+  assert.equal(instance.createNameDisplay({ name: 'ダミー' }).nameHtml, '');
 });
 
 test('updateDisplaySettingsFromAPI: 無効入力は何もしない', () => {
@@ -958,66 +955,45 @@ test('フェーズ切替: 押した瞬間に「切り替えています」、応
 });
 
 // =====================================================================
-// 回答への操作列: 1 つの部品で、権限に応じて リアクション / ハイライト / 削除 を並べる
+// 回答への操作列: 1 つの部品で、権限に応じて リアクション / ハイライト を並べる
 // =====================================================================
 
-function makeActionsInstance(isEditor, showAdminFeatures) {
+function makeActionsInstance(isEditor) {
   const { instance, ctx } = makeInstance();
   // リアクションを使うボード (reactionMode 未指定は「使わない」で、ボタン自体が出ない)。
   ctx.window.UNIFIED_CONFIG.displaySettings = { reactionMode: 'count' };
-  instance.state = { userId: 'u1', isEditor, showAdminFeatures, showCounts: true };
+  instance.state = { userId: 'u1', isEditor, showCounts: true };
   instance.reactionTypes = [{ key: 'LIKE', icon: 'like' }, { key: 'UNDERSTAND', icon: 'understand' }, { key: 'CURIOUS', icon: 'curious' }];
   instance.getIcon = (name) => '<i data-icon="' + name + '"></i>';
   return instance;
 }
 
 test('操作列: 児童はリアクション 3 つだけ', () => {
-  const html = makeActionsInstance(false, false).__buildAnswerActionsHtml({ rowIndex: 5, reactions: {}, highlight: false });
+  const html = makeActionsInstance(false).__buildAnswerActionsHtml({ rowIndex: 5, reactions: {}, highlight: false });
   assert.equal((html.match(/reaction-btn/g) || []).length, 3);
   assert.ok(!html.includes('highlight-btn'));
-  assert.ok(!html.includes('delete-answer-btn'));
+  assert.ok(!html.includes('この回答を削除'));
 });
 
-test('操作列: 編集者にはハイライト、管理モードでは削除も同じ列に出る', () => {
-  const editor = makeActionsInstance(true, false).__buildAnswerActionsHtml({ rowIndex: 5, reactions: {}, highlight: true });
-  assert.ok(editor.includes('highlight-btn'));
-  assert.ok(editor.includes('aria-pressed="true"'));
-  assert.ok(!editor.includes('delete-answer-btn'));
-  const admin = makeActionsInstance(true, true).__buildAnswerActionsHtml({ rowIndex: 5, reactions: {}, highlight: false }, { size: 'modal' });
-  assert.ok(admin.includes('delete-answer-btn'));
-  assert.ok(admin.includes('answer-actions--lg'), 'モーダルは大きいサイズ');
-  assert.ok(admin.includes('data-row-index="5"'));
+test('操作列: 編集者のカードとモーダルにはハイライトがあり、削除ボタンはない', () => {
+  const app = makeActionsInstance(true);
+  for (const size of ['card', 'modal']) {
+    const html = app.__buildAnswerActionsHtml({ rowIndex: 5, reactions: {}, highlight: true }, { size });
+    assert.match(html, /highlight-btn/);
+    assert.match(html, /aria-pressed="true"/);
+    assert.equal((html.match(/<button /g) || []).length, 4);
+    assert.doesNotMatch(html, /削除/);
+  }
+});
+
+test('ボードのヘッダーには歯車と公開終了ボタンがない', () => {
+  const page = fs.readFileSync(path.resolve(__dirname, '../src/Page.html'), 'utf8');
+  assert.doesNotMatch(page, /管理者モード切り替え|公開を終了/);
 });
 
 test('操作列: 分布の意見一覧はリアクションだけ (編集者でも)', () => {
-  const html = makeActionsInstance(true, true).createReactionButtons({ rowIndex: 5, reactions: {} });
-  assert.ok(!html.includes('highlight-btn') && !html.includes('delete-answer-btn'));
-});
-
-// =====================================================================
-// refreshAfterDelete — 削除後は必ずサーバから読み直す (2 個目の削除が古い行番号で止まらない)
-// =====================================================================
-
-test('refreshAfterDelete: 手元の一覧から消したあと、必ず bypassCache で loadSheetData を予約する', async () => {
-  const { instance, timers } = makeInstance();
-  instance.state.currentAnswers = [{ rowIndex: 2 }, { rowIndex: 3 }, { rowIndex: 4 }];
-  instance.state.allAnswers = [{ rowIndex: 2 }, { rowIndex: 3 }, { rowIndex: 4 }];
-  instance.state.showAdminFeatures = true;
-  instance.updateAnswerCount = () => {};
-  instance.updateAdminButtonUI = () => {};
-  const loads = [];
-  instance.loadSheetData = (opts) => { loads.push(opts); return Promise.resolve(); };
-
-  await instance.refreshAfterDelete(3);
-
-  assert.deepEqual(instance.state.currentAnswers.map((a) => a.rowIndex), [2, 4], '消した行は手元からも消える');
-  const scheduled = Array.from(timers.values());
-  assert.ok(scheduled.length >= 1, '再読込が予約される');
-  scheduled.forEach((t) => t.fn());
-  assert.equal(loads.length, 1);
-  assert.equal(loads[0].bypassCache, true, 'サーバの行番号で取り直す');
-  assert.equal(loads[0].preserveAdminMode, true, '管理モードは維持する');
-  assert.equal(loads[0].showLoading, false, '一致しているときは静かに読み直す');
+  const html = makeActionsInstance(true).createReactionButtons({ rowIndex: 5, reactions: {} });
+  assert.ok(!html.includes('highlight-btn') && !html.includes('この回答を削除'));
 });
 
 // =====================================================================
@@ -1344,14 +1320,13 @@ test('クラス既定: 授業が終わったら (対象クラスが消えたら)
 });
 
 // =====================================================================
-// 自動再送は冪等な呼び出しだけ (反転・削除は再送しない)
+// 自動再送は冪等な呼び出しだけ (反転は再送しない)
 // =====================================================================
 
-test('__retryBudgetFor: ハイライト / リアクション / 削除 / 更新の確かめは 0、送信は 1、読み取りは 2', () => {
+test('__retryBudgetFor: ハイライト / リアクション / 更新の確かめは 0、送信は 1、読み取りは 2', () => {
   const { instance } = makeInstance();
   assert.equal(instance.__retryBudgetFor('toggleHighlight'), 0);
   assert.equal(instance.__retryBudgetFor('addReaction'), 0);
-  assert.equal(instance.__retryBudgetFor('deleteAnswerRow'), 0);
   assert.equal(instance.__retryBudgetFor('submitLessonAnswer'), 1);
   // 更新の確かめは数秒後にまた呼ぶので、混んでいるときの失敗をすぐ呼び直さない (1 人 3 実行にしない)
   assert.equal(instance.__retryBudgetFor('getNotificationUpdate'), 0);
