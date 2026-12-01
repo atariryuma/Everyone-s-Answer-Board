@@ -298,6 +298,8 @@ check('先生(授業)', 'フェーズを進める: 議論する', () => { const 
 check('児童(授業)', '「議論する」では送れない (サーバが断る)', () => { const r = submit(STUDENT[0], 2, 1, 1); return { pass: !ok(r), note: text(r) }; });
 check('先生(授業)', 'フェーズを進める: もう一度考える', () => { const r = inv('advanceLessonPhase', [userId, lessonId, 'next', null]); return { pass: ok(r), note: ok(r) ? '' : text(r) }; });
 check('児童(授業)', '「もう一度考える」で送る', () => { const a = submit(STUDENT[0], 3, 5, 5); return { pass: ok(a), note: ok(a) ? '' : text(a) }; });
+// 2 人目も送る (授業を終えたあとのボードに、ほかの児童の行が残るようにする。下の「終えたあと」の確かめ用)。
+check('児童(授業)', '「もう一度考える」で 2 人目も送る', () => { const a = submit(STUDENT[1], 3, 4, 2); return { pass: ok(a), note: ok(a) ? '' : text(a) }; });
 check('児童(授業)', '自分の考えの移り変わり (getMyLessonTrajectory)', () => { const r = inv('getMyLessonTrajectory', [userId], STUDENT[0]); return { pass: ok(r), note: ok(r) ? '' : text(r) }; });
 check('児童(授業)', '更新を確かめる (getNotificationUpdate, 授業中)', () => { const r = inv('getNotificationUpdate', [userId, {}], STUDENT[1]); return { pass: ok(r) && r.lessonPhase !== undefined, note: ok(r) ? `フェーズ ${r.lessonPhase && r.lessonPhase.phaseIndex}` : text(r) }; });
 check('授業', 'アーカイブを取り直す (lesson.recaptureArchive, いま映しているフェーズ)', () => { const r = op('lesson.recaptureArchive', { userId, lessonId, phaseIndex: 3 }); return { pass: ok(r), note: ok(r) ? '' : text(r) }; });
@@ -313,6 +315,18 @@ check('先生(授業)', '回答を消す (lesson.deleteAnswer): 古いシート�
 });
 check('先生(授業)', 'フェーズを進める: ふりかえる', () => { const r = inv('advanceLessonPhase', [userId, lessonId, 'next', null]); return { pass: ok(r), note: ok(r) ? '' : text(r) }; });
 check('授業', '授業を終える → アーカイブ (lesson.end)', () => { const r = op('lesson.end', { userId, lessonId }); return { pass: ok(r), note: ok(r) ? '' : text(r) }; });
+// 終えてもボードは公開のまま、終えた授業のシートを指す。まだその授業をしていない学級の児童に、
+//   前の学級の回答を見せない (自分の行だけ)。先生には全員が見える (2026-12-01)。
+const NEXT_CLASS = `verify-student-4@${domain}`;
+check('児童(授業)', '授業を終えたあと、送っていない児童にはほかの子の回答が見えない (先生には見える)', () => {
+  const t = inv('getPublishedSheetData', [null, 'newest', false, userId]);
+  const n = seenBy(NEXT_CLASS);
+  const teacherRows = rowsOf(t).length;
+  // 送った児童には自分の行だけ (0 か 1 行)。2 人の分を足すと先生の行数になる (自分の行まで消えていない)。
+  const own = STUDENT.map(seenBy);
+  const ownOk = own.every((k) => k <= 1) && own[0] + own[1] === teacherRows;
+  return { pass: ok(t) && teacherRows >= 1 && n === 0 && ownOk, note: `先生 ${teacherRows} 行・送っていない児童 ${n} 行・送った児童 ${own.join('/')} 行` };
+});
 check('授業', 'ふりかえり (lesson.review)', () => {
   const r = op('lesson.review', { userId, lessonId });
   const snaps = (r.data && r.data.lesson && r.data.lesson.lessonJson.snapshots) || [];

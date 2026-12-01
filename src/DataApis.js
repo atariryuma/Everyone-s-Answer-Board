@@ -4,7 +4,7 @@
  *   依存関係は下の global 宣言を参照。
  */
 
-/* global __lessonPhaseUnknown_, applyViewerReactions_, formatTimestamp, gzipTextToBase64_, gunzipBase64ToText_, getCurrentEmail, isAdministrator, findUserById_, findUserByEmail_, findPublishedBoardOwner_, getUserConfig, getConfigOrDefault, DEFAULT_DISPLAY_SETTINGS, saveUserConfig_, openSpreadsheet, getSheetInfo, getUserSheetData_, getBatchedAdminAuth, getFormInfo, invalidateSheetHeadersCache_, performIntegratedColumnDiagnostics, createAuthError, createUserNotFoundError, createErrorResponse, createExceptionResponse, emailToShortHash_, boardHashScope_, sanitizeProfileHistory, safeJsonParse_, __getViewerLessonPhase_, withStampedeGuard_, __rowsInClasses_, teacherOnlyError_ */
+/* global __lessonPhaseUnknown_, __viewerOnEndedLesson_, applyViewerReactions_, formatTimestamp, gzipTextToBase64_, gunzipBase64ToText_, getCurrentEmail, isAdministrator, findUserById_, findUserByEmail_, findPublishedBoardOwner_, getUserConfig, getConfigOrDefault, DEFAULT_DISPLAY_SETTINGS, saveUserConfig_, openSpreadsheet, getSheetInfo, getUserSheetData_, getBatchedAdminAuth, getFormInfo, invalidateSheetHeadersCache_, performIntegratedColumnDiagnostics, createAuthError, createUserNotFoundError, createErrorResponse, createExceptionResponse, emailToShortHash_, boardHashScope_, sanitizeProfileHistory, safeJsonParse_, __getViewerLessonPhase_, withStampedeGuard_, __rowsInClasses_, teacherOnlyError_ */
 // GAS built-ins (DriveApp, SpreadsheetApp, ScriptApp, URL, FormApp, UrlFetchApp, Utilities, Session)
 // は eslint.config.js の globals に登録済み — ここで再宣言しない。
 
@@ -963,6 +963,14 @@ function __maskOthersDuringInputPhase_(result, targetUserId, viewerEmail, isOwnB
     // フェーズを判定できなかった (読み込み失敗) ときは「授業中でない」と同じにせず、自分の行だけを返す。
     //   Why: 「考える」の最中に読みが失敗すると、他の児童の回答がそのまま見えていた。
     const unknown = !phase && typeof __lessonPhaseUnknown_ === 'function' && __lessonPhaseUnknown_(targetUserId);
+    // 終えた授業のシートにボードがつながったまま (公開のまま) なら、自分の行だけを返す。
+    //   Why: 終えると学級の絞り込みも外れ、まだその授業をしていない学級の児童に前の学級の回答が見えた。
+    const ended = !phase && typeof __viewerOnEndedLesson_ === 'function' && __viewerOnEndedLesson_(targetUserId);
+    if (ended) {
+      const all = Array.isArray(result.data) ? result.data : [];
+      const self = String(viewerEmail || '').trim().toLowerCase();
+      return Object.assign({}, result, { data: all.filter(r => r && self && String(r.email || '').trim().toLowerCase() === self) });
+    }
     // 「出会う」で、まだ「考える」を送っていない児童にも隠す (送ってから見る)。
     //   Why: 教師は全員を待たずに出会うへ進める。遅い子は出会うの間に送れる (__lessonLateInputOf_) ので、
     //   送る前に分布が見えると、他の考えに寄せて書けてしまう。出会うのボードは考えるのシートなので、

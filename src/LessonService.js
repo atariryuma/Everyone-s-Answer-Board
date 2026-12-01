@@ -2582,7 +2582,9 @@ const LESSON_PHASE_CACHE_TTL_S = 10;
 // 読み込みに失敗した poll に返す「直前のフェーズ」の保持時間 (授業 1 コマ分)。
 const LESSON_PHASE_LAST_TTL_S = 3600;
 function __viewerLessonPhaseCacheKey_(targetUserId) {
-  return 'lesson_phase_' + targetUserId;
+  // v2: 値に ended (終えた授業につながったまま) の印が入る形。前の版が置いた { phase: null } は
+  //   印を持たないので読まない (読むと、終えた授業で他の児童の行が見える。:last は 1 時間残る)。
+  return 'lesson_phase_v2_' + targetUserId;
 }
 
 // フェーズ / 状態を変えた側 (start / advance / resume / end / delete) が呼ぶ。
@@ -2608,22 +2610,40 @@ function __lessonPhaseUnknown_(targetUserId) {
   return Boolean(targetUserId && LESSON_PHASE_UNKNOWN_[targetUserId]);
 }
 
+// この実行の中で「ボードが、終えた授業 (completed) のシートにつながったまま」と分かったボード
+//   (targetUserId → true)。フェーズは null (授業中でない) と同じに返すが、他の児童の行を隠す側
+//   (__maskOthersDuringInputPhase_) がこれを見て、児童には自分の行だけを返す。
+//   Why: 授業を終えてもボードは公開のまま同じシートを指す。null のままだと学級の絞り込みが外れ、
+//   まだその授業をしていない学級の児童に、前の学級の回答が見えていた (2026-10-30 に分かった不具合)。
+//   終えたら非公開にする案は、再開のたびに公開し直す手間が増えるので採らない。
+const LESSON_ENDED_ON_BOARD_ = {};
+function __viewerOnEndedLesson_(targetUserId) {
+  return Boolean(targetUserId && LESSON_ENDED_ON_BOARD_[targetUserId]);
+}
+
 function __getViewerLessonPhase_(targetUserId, opts) {
   try {
     if (!targetUserId) return null;
     delete LESSON_PHASE_UNKNOWN_[targetUserId];
+    delete LESSON_ENDED_ON_BOARD_[targetUserId];
     const fresh = Boolean(opts && opts.fresh);
     const cacheKey = __viewerLessonPhaseCacheKey_(targetUserId);
+    // cache の値 { phase, ended } を読む。ended は「終えた授業につながったまま」の印。
+    const fromCached = (parsed) => {
+      if (parsed && parsed.ended) LESSON_ENDED_ON_BOARD_[targetUserId] = true;
+      return parsed && parsed.phase ? parsed.phase : null;
+    };
     if (!fresh && typeof CacheService !== 'undefined') {
       try {
         const hit = CacheService.getScriptCache().get(cacheKey);
-        if (hit) {
-          const parsed = JSON.parse(hit);
-          return parsed && parsed.phase ? parsed.phase : null;
-        }
+        if (hit) return fromCached(JSON.parse(hit));
       } catch (_) { /* cache 不通 / 壊れた値は再計算で回復する */ }
     }
-    const phase = __computeViewerLessonPhase_(targetUserId, { fresh });
+    const computed = __computeViewerLessonPhase_(targetUserId, { fresh });
+    // 終えた授業につながったまま: フェーズは null (授業中でない) として返し、印だけ立てる。
+    const ended = Boolean(computed && computed.endedLessonOnBoard);
+    const phase = ended ? null : computed;
+    if (ended) LESSON_ENDED_ON_BOARD_[targetUserId] = true;
     if (phase === undefined) {
       // 読み込み失敗 (429 等)。「授業なし」を返すと児童の画面が授業から外れ、書きかけの入力が
       //   消える。polling 用には直前に分かっていたフェーズを返し、失敗は cache しない。
@@ -2631,10 +2651,7 @@ function __getViewerLessonPhase_(targetUserId, opts) {
       if (fresh) return null;
       try {
         const last = CacheService.getScriptCache().get(cacheKey + ':last');
-        if (last) {
-          const parsed = JSON.parse(last);
-          return parsed && parsed.phase ? parsed.phase : null;
-        }
+        if (last) return fromCached(JSON.parse(last));
       } catch (_) { /* 直前の値も読めない: 下で「判定できない」として返す */ }
       // 直前の値も無い: 授業を指しているのにフェーズが分からない。「授業なし」(null) を返すが、
       //   他の児童の行を隠す判定には「分からない」と伝える (考えるの最中に他人の回答を出さない)。
@@ -2643,9 +2660,10 @@ function __getViewerLessonPhase_(targetUserId, opts) {
     }
     if (typeof saveToCacheWithSizeCheck_ === 'function') {
       // null (授業中でない) も cache する。掲示板モードの polling で毎回 config を読まないため。
-      if (!fresh) saveToCacheWithSizeCheck_(cacheKey, { phase }, LESSON_PHASE_CACHE_TTL_S);
+      const entry = ended ? { phase: null, ended: true } : { phase };
+      if (!fresh) saveToCacheWithSizeCheck_(cacheKey, entry, LESSON_PHASE_CACHE_TTL_S);
       // 読み込み失敗時の代わりに返す「直前に分かっていたフェーズ」。
-      saveToCacheWithSizeCheck_(cacheKey + ':last', { phase }, LESSON_PHASE_LAST_TTL_S);
+      saveToCacheWithSizeCheck_(cacheKey + ':last', entry, LESSON_PHASE_LAST_TTL_S);
     }
     return phase;
   } catch (error) {
@@ -2655,11 +2673,22 @@ function __getViewerLessonPhase_(targetUserId, opts) {
   }
 }
 
+// ボードがいま読むシートが、この授業のフェーズのシートか。
+//   Why: 授業を終えたあと、先生がボードをふつうの掲示板 (別のシート) に戻しても activeLessonId は
+//   残ることがある。そのときまで児童の回答を隠すと、掲示板が自分の回答だけになって壊れる。
+function __boardShowsLessonSheet_(config, lessonJson) {
+  const sheetName = String((config && config.sheetName) || '');
+  if (!sheetName) return false;
+  const phases = (lessonJson && Array.isArray(lessonJson.phases)) ? lessonJson.phases : [];
+  return phases.some(p => p && String(p.sheetName || '') === sheetName);
+}
+
 /**
  * @param {string} targetUserId
  * @param {Object} [opts]
  * @param {boolean} [opts.fresh] - true なら lesson 行の stale 応答 (stampede 中の直前値) を受けない
- * @returns {Object|null|undefined} フェーズ / null = 授業中でない / undefined = 読み込み失敗
+ * @returns {Object|null|undefined} フェーズ / null = 授業中でない / undefined = 読み込み失敗 /
+ *   { endedLessonOnBoard: true } = 終えた授業のシートにつながったまま (__getViewerLessonPhase_ だけが受ける)
  */
 function __computeViewerLessonPhase_(targetUserId, opts) {
   try {
@@ -2672,9 +2701,17 @@ function __computeViewerLessonPhase_(targetUserId, opts) {
     if (found && found.notFound) return null;
     // config が授業を指しているのに行が引けない = lessons シートの読み込み失敗 (429 等)。
     if (!found || !found.lesson) return undefined;
-    if (found.lesson.state !== 'active') return null;
-
     const lessonJson = found.lesson.lessonJson || {};
+    if (found.lesson.state !== 'active') {
+      // 終えた授業 (native) のシートをボードが指したまま = 公開のまま前の学級の回答が残っている。
+      //   児童には自分の行だけを返すための印を返す (__getViewerLessonPhase_ が null に直す)。
+      if (found.lesson.state === 'completed' && __isNativePhase_({}, lessonJson)
+          && __boardShowsLessonSheet_(config, lessonJson)) {
+        return { endedLessonOnBoard: true };
+      }
+      return null;
+    }
+
     if (!__isNativePhase_({}, lessonJson)) return null;  // Form 経由の授業では使わない
 
     const phases = Array.isArray(lessonJson.phases) ? lessonJson.phases : [];

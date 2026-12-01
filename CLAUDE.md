@@ -33,7 +33,7 @@ npm run test:coverage                    # node --test のカバレッジ
 npm run deploy                           # 全員の配置を更新 (URL はそのまま。deploy-single.js deploy --all)
 npm run deploy:single -- deploy --name <名前>   # 1 人分だけ更新
 npm run deploy:single -- create --name <名前> --adminEmail <先生のメール>   # 先生を足す
-npm run verify:e2e -- <検証用の名前>    # 検証用の配置で画面の機能を端から端まで動かす (75 項目)
+npm run verify:e2e -- <検証用の名前>    # 検証用の配置で画面の機能を端から端まで動かす (77 項目)
 npm run api -- systemDiagnosis           # 配置の後に壊れていないか確認 (Admin API)
 ```
 

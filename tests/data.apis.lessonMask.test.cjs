@@ -215,3 +215,23 @@ test('対象クラス: 複数クラスを対象にすれば、その複数クラ
   const phase = { screenRole: 'browse', classes: ['6年1組', '6年4組'] };
   assert.equal(ctx.__limitRowsToLessonClasses_(CLASS_ROWS, 'child1@example.com', false, false, phase).data.length, 3);
 });
+
+// 授業を終えたあとも、ボードは公開のまま終えた授業のシートを指す。学級の絞り込みが外れるので、
+//   児童には自分の行だけを返す (まだその授業をしていない学級に、前の学級の回答を見せない)。
+test('終えた授業につながったまま: 児童には自分の行だけ、教師と管理者には全員', () => {
+  const ctx = loadContext(null);
+  ctx.__viewerOnEndedLesson_ = () => true;
+  const child = ctx.__maskOthersDuringInputPhase_(ROWS, 'u1', 'child2@example.com', false, false, null);
+  assert.deepEqual(child.data.map(r => r.email), ['child2@example.com']);
+  const noEmail = ctx.__maskOthersDuringInputPhase_(ROWS, 'u1', '', false, false, null);
+  assert.equal(noEmail.data.length, 0, 'メールが分からない閲覧者には何も返さない');
+  assert.equal(ctx.__maskOthersDuringInputPhase_(ROWS, 'u1', 'teacher@example.com', true, false, null).data.length, 3);
+  assert.equal(ctx.__maskOthersDuringInputPhase_(ROWS, 'u1', 'admin@example.com', false, true, null).data.length, 3);
+});
+
+test('授業につながっていない (掲示板モード): 印が無ければ全員を返す', () => {
+  const ctx = loadContext(null);
+  ctx.__viewerOnEndedLesson_ = () => false;
+  const out = ctx.__maskOthersDuringInputPhase_(ROWS, 'u1', 'child2@example.com', false, false, null);
+  assert.equal(out.data.length, 3);
+});

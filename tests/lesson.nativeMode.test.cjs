@@ -742,15 +742,60 @@ test('__getViewerLessonPhase_: 児童の polling は cache から返し、教師
   // 教師が進める → cache が消え、次の polling で新フェーズ
   const adv = h.context.advanceLessonPhase('u1', lessonId, 'next');
   assert.equal(adv.success, true, adv.message);
-  assert.ok(ops.some(o => o === 'remove:lesson_phase_u1'), 'advance が invalidate する');
+  assert.ok(ops.some(o => o === 'remove:lesson_phase_v2_u1'), 'advance が invalidate する');
   assert.equal(h.context.__getViewerLessonPhase_('u1').screenRole, 'browse');
+});
+
+// 授業を「終える」と、ボードは公開のまま同じシートを指す。null (授業中でない) のままだと学級の
+//   絞り込みが外れ、まだその授業をしていない学級の児童に前の学級の回答が見えた (2026-10-30 の不具合)。
+test('__getViewerLessonPhase_: 終えた授業のシートにつながったままなら、印を立てる (cache からも)', () => {
+  const h = loadContext();
+  const lessonId = startNativeLesson(h);
+  h.context.getConfigOrDefault = withActiveLesson(lessonId);
+  const ended = h.context.endLesson('u1', lessonId);
+  assert.equal(ended.success, true, ended.message);
+  const lesson = h.context.__findLessonById_(lessonId).lesson;
+  assert.equal(lesson.state, 'completed');
+  const sheetName = lesson.lessonJson.phases[0].sheetName;
+  assert.ok(sheetName, 'フェーズにシート名がある');
+  h.context.getConfigOrDefault = () => ({ activeLessonId: lessonId, sheetName });
+  const store = new Map();
+  h.context.CacheService = { getScriptCache: () => ({
+    get: (k) => store.get(k) || null, put: (k, v) => store.set(k, v), remove: (k) => store.delete(k) }) };
+  h.context.saveToCacheWithSizeCheck_ = (k, v) => { store.set(k, JSON.stringify(v)); return true; };
+
+  assert.equal(h.context.__getViewerLessonPhase_('u1'), null, 'フェーズは授業中でないのと同じ (児童の画面は授業から外れる)');
+  assert.equal(h.context.__viewerOnEndedLesson_('u1'), true);
+  // 2 回目は cache から。印も cache から戻る。
+  h.context.getConfigOrDefault = () => { throw new Error('cache から返すはず'); };
+  assert.equal(h.context.__getViewerLessonPhase_('u1'), null);
+  assert.equal(h.context.__viewerOnEndedLesson_('u1'), true, 'cache から返しても印が立つ');
+});
+
+test('__getViewerLessonPhase_: 終えた授業でも、ボードを別のシートに戻したら印を立てない (掲示板を壊さない)', () => {
+  const h = loadContext();
+  const lessonId = startNativeLesson(h);
+  h.context.getConfigOrDefault = withActiveLesson(lessonId);
+  assert.equal(h.context.endLesson('u1', lessonId).success, true);
+  h.context.getConfigOrDefault = () => ({ activeLessonId: lessonId, sheetName: 'フォームの回答 1' });
+  assert.equal(h.context.__getViewerLessonPhase_('u1', { fresh: true }), null);
+  assert.equal(h.context.__viewerOnEndedLesson_('u1'), false);
+});
+
+test('__getViewerLessonPhase_: 授業中 (active) には終えた印を立てない', () => {
+  const h = loadContext();
+  const lessonId = startNativeLesson(h);
+  const sheetName = h.context.__findLessonById_(lessonId).lesson.lessonJson.phases[0].sheetName;
+  h.context.getConfigOrDefault = () => ({ activeLessonId: lessonId, sheetName });
+  assert.equal(h.context.__getViewerLessonPhase_('u1', { fresh: true }).screenRole, 'input');
+  assert.equal(h.context.__viewerOnEndedLesson_('u1'), false);
 });
 
 test('__getViewerLessonPhase_: fresh 指定は cache を読まない (投稿の権能検証用)', () => {
   const h = loadContext();
   const lessonId = startNativeLesson(h);
   h.context.getConfigOrDefault = withActiveLesson(lessonId);
-  const store = new Map([['lesson_phase_u1', JSON.stringify({ phase: { lessonId, phaseIndex: 4, screenRole: 'reflect' } })]]);
+  const store = new Map([['lesson_phase_v2_u1', JSON.stringify({ phase: { lessonId, phaseIndex: 4, screenRole: 'reflect' } })]]);
   h.context.CacheService = { getScriptCache: () => ({ get: (k) => store.get(k) || null, put: () => {}, remove: () => {} }) };
   assert.equal(h.context.__getViewerLessonPhase_('u1').screenRole, 'reflect', '通常は cache を返す');
   assert.equal(h.context.__getViewerLessonPhase_('u1', { fresh: true }).screenRole, 'input', 'fresh は実体を読む');
@@ -1904,11 +1949,11 @@ test('__getViewerLessonPhase_: lesson 行が読めないときは直前のフェ
   const first = h.context.__getViewerLessonPhase_('u1');
   assert.equal(first.lessonId, lessonId);
 
-  store.delete('lesson_phase_u1');                       // 10 秒 cache が切れた
+  store.delete('lesson_phase_v2_u1');                       // 10 秒 cache が切れた
   h.context.__findLessonByIdCached_ = () => null;         // lessons シートが 429 で読めない
   const polled = h.context.__getViewerLessonPhase_('u1');
   assert.ok(polled && polled.lessonId === lessonId, '直前のフェーズを返す');
-  assert.ok(!store.has('lesson_phase_u1'), '失敗は cache しない');
+  assert.ok(!store.has('lesson_phase_v2_u1'), '失敗は cache しない');
   assert.equal(h.context.__getViewerLessonPhase_('u1', { fresh: true }), null, '投稿の検証は古いフェーズで受理しない');
 });
 
